@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Wayground & Quizizz Helper - Project Edit by quangkhoi
-// @namespace    https://github.com/quangkhoi
+// @namespace    https://github.com/khoitqth09988-netizen
 // @version      1.2.3
-// @description  Wayground & Quizizz Helper - Project Edit by quangkhoi (5 Free AI Providers, Smart Vision, KaTeX, Ghost Bar, Auto-Click, Verified Post-Wrong Auto-Fix)
+// @description  Wayground & Quizizz Helper
 // @author       quangkhoi (Project Edit by quangkhoi)
 // @match        *://*.wayground.com/*
 // @match        *://*.quizizz.com/*
@@ -2969,7 +2969,6 @@
         clampPositionToViewport();
     }
 
-    // ==================== BOOTSTRAP ====================
     function init() {
         injectPageStyles();
         createUi();
