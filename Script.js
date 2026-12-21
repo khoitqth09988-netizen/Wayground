@@ -1,2945 +1,2480 @@
 // ==UserScript==
-// @name         Wayground & Quizizz Helper - Project Edit by quangkhoi
-// @namespace    https://github.com/quangkhoi/wayground-quizizz-helper
-// @version      1.2.0
-// @description  Classic & Liquid Glass UI, AI Dashboard, Study Notes - Project Edit by quangkhoi
-// @author       quangkhoi
+// @name         Wayground & Quizizz Helper
+// @namespace    https://github.com/khoitqth09988-netizen/Wayground/edit/main/Script.js
+// @version      1.2.3
+// @description  công cụ hỗ trợ làm wayground
+// @author       quangkhoi (Project Edit by quangkhoi)
 // @match        *://*.wayground.com/*
 // @match        *://*.quizizz.com/*
-// @run-at       document-idle
+// @run-at       document-start
+// @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
-// @connect      api.groq.com
-// @connect      api.cerebras.ai
-// @connect      openrouter.ai
-// @connect      api.mistral.ai
 // @connect      generativelanguage.googleapis.com
+// @connect      api.groq.com
+// @connect      openrouter.ai
+// @connect      api.cerebras.ai
+// @connect      api.mistral.ai
 // @connect      api.openai.com
+// @connect      wayground.com
+// @connect      quizizz.com
+// @connect      cf.quizizz.com
+// @connect      media.quizizz.com
+// @connect      *
 // ==/UserScript==
 
 (function () {
-    'use strict';
+  'use strict';
 
-    if (document.getElementById('qk-helper-host')) return;
+  const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
-    const VERSION = '1.2.0';
+  const DEFAULT_LOGO_URL = 'https://cdn11.dienmaycholon.vn/filewebdmclnew/public/userupload/files/Image%20FP_2024/hinh-anime-2.jpg';
+  const SCRIPT_TITLE = 'Wayground Helper';
+  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.7';
 
-    const DEFAULT_LOGO =
-        'https://cdn11.dienmaycholon.vn/filewebdmclnew/public/userupload/files/Image%20FP_2024/hinh-anime-2.jpg';
+  const PROVIDER_CONFIG = {
+    groq: {
+      label: 'Groq (Free & Siêu nhanh)',
+      defaultModel: 'openai/gpt-oss-120b',
+      modelsEndpoint: 'https://api.groq.com/openai/v1/models',
+      keyGuideUrl: 'https://console.groq.com/keys',
+      keyGuideText: 'Lấy Key Groq ↗',
+      supportsVision: (m) => /llama-4|vision|vl/i.test(m || ''),
+    },
+    cerebras: {
+      label: 'Cerebras (Free tốc độ cao)',
+      defaultModel: 'llama-3.3-70b',
+      modelsEndpoint: 'https://api.cerebras.ai/v1/models',
+      keyGuideUrl: 'https://cloud.cerebras.ai/',
+      keyGuideText: 'Lấy Key Cerebras ↗',
+      supportsVision: () => false,
+    },
+    openrouter: {
+      label: 'OpenRouter (Free models)',
+      defaultModel: 'openrouter/free',
+      modelsEndpoint: 'https://openrouter.ai/api/v1/models',
+      keyGuideUrl: 'https://openrouter.ai/settings/keys',
+      keyGuideText: 'Lấy Key OpenRouter ↗',
+      supportsVision: (m) => /vision|vl|gemini|gpt-4o|claude|free/i.test(m || ''),
+    },
+    mistral: {
+      label: 'Mistral (Free tier)',
+      defaultModel: 'mistral-small-latest',
+      modelsEndpoint: 'https://api.mistral.ai/v1/models',
+      keyGuideUrl: 'https://console.mistral.ai/api-keys',
+      keyGuideText: 'Lấy Key Mistral ↗',
+      supportsVision: (m) => /pixtral|small-latest|medium-latest/i.test(m || ''),
+    },
+    gemini: {
+      label: 'Google Gemini (Free)',
+      defaultModel: 'gemini-2.5-flash-lite',
+      modelsEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
+      keyGuideUrl: 'https://aistudio.google.com/apikey',
+      keyGuideText: 'Lấy Key Gemini ↗',
+      supportsVision: () => true,
+    },
+    openai: {
+      label: 'OpenAI (Trả phí)',
+      defaultModel: 'gpt-4o-mini',
+      modelsEndpoint: 'https://api.openai.com/v1/models',
+      keyGuideUrl: 'https://platform.openai.com/api-keys',
+      keyGuideText: 'Lấy Key OpenAI ↗',
+      supportsVision: () => true,
+    },
+  };
 
-    const PROVIDERS = {
-        groq: {
-            name: 'Groq',
-            model: 'openai/gpt-oss-120b',
-            base: 'https://api.groq.com/openai/v1',
-            guide: 'https://console.groq.com/keys'
-        },
+  function getStoredBool(key, defVal) {
+    try {
+      const v = GM_getValue(key, defVal);
+      if (v === undefined || v === null) return defVal;
+      return Boolean(v);
+    } catch {
+      return defVal;
+    }
+  }
 
-        cerebras: {
-            name: 'Cerebras',
-            model: 'llama-3.3-70b',
-            base: 'https://api.cerebras.ai/v1',
-            guide: 'https://cloud.cerebras.ai/'
-        },
+  function getStoredVal(key, defVal) {
+    try {
+      const v = GM_getValue(key, defVal);
+      return v === undefined || v === null ? defVal : v;
+    } catch {
+      return defVal;
+    }
+  }
 
-        openrouter: {
-            name: 'OpenRouter',
-            model: 'openrouter/free',
-            base: 'https://openrouter.ai/api/v1',
-            guide: 'https://openrouter.ai/settings/keys'
-        },
-
-        mistral: {
-            name: 'Mistral',
-            model: 'mistral-small-latest',
-            base: 'https://api.mistral.ai/v1',
-            guide: 'https://console.mistral.ai/api-keys'
-        },
-
-        gemini: {
-            name: 'Gemini',
-            model: 'gemini-3.5-flash-lite',
-            base: 'https://generativelanguage.googleapis.com/v1beta',
-            guide: 'https://aistudio.google.com/apikey'
-        },
-
-        openai: {
-            name: 'OpenAI',
-            model: 'gpt-4o-mini',
-            base: 'https://api.openai.com/v1',
-            guide: 'https://platform.openai.com/api-keys'
-        }
+  function createDefaultProfile(provider = 'groq') {
+    const cfg = PROVIDER_CONFIG[provider] || PROVIDER_CONFIG.groq;
+    return {
+      id: 'prof_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      name: '',
+      provider,
+      model: cfg.defaultModel,
+      keys: '',
     };
+  }
 
-    const DEFAULTS = {
-        theme: 'classic',
-        accent: '#ef4444',
-        background: '#0f172a',
-        highlight: '#22c55e',
-        opacity: 72,
-        blur: 24,
-        reflection: true,
-        animation: true,
-        notifications: true,
-        logo: DEFAULT_LOGO,
-        position: { x: 18, y: 80 },
-        pinned: false
-    };
+  function loadProfiles() {
+    let profiles = getStoredVal('apiProfiles', null);
+    if (!Array.isArray(profiles) || profiles.length === 0) {
+      const legacyProvider = getStoredVal('apiProvider', 'groq');
+      const legacyKey = getStoredVal('apiKey', '');
+      const prof = createDefaultProfile(PROVIDER_CONFIG[legacyProvider] ? legacyProvider : 'groq');
+      if (legacyKey) prof.keys = legacyKey;
+      profiles = [prof];
+      GM_setValue('apiProfiles', profiles);
+      GM_setValue('activeApiId', prof.id);
+    }
+    return profiles;
+  }
 
-    function read(key, fallback) {
+  const state = {
+    ansEnabled: getStoredBool('ansEnabled', true),
+    aiEnabled: getStoredBool('aiEnabled', true),
+    visionEnabled: getStoredBool('visionEnabled', true),
+    notificationsEnabled: getStoredBool('notificationsEnabled', true),
+    antiCheatEnabled: getStoredBool('antiCheatEnabled', true),
+    autoFallbackApi: getStoredBool('autoFallbackApi', true),
+    ghostModeEnabled: getStoredBool('ghostModeEnabled', false),
+
+    logoUrl: getStoredVal('logoUrl', DEFAULT_LOGO_URL) || DEFAULT_LOGO_URL,
+    answerColor: getStoredVal('answerColor', '#22c55e') || '#22c55e',
+    uiAccentColor: getStoredVal('uiAccentColor', '#ef4444') || '#ef4444',
+    uiBgColor: getStoredVal('uiBgColor', '#0f172a') || '#0f172a',
+
+    apiProfiles: loadProfiles(),
+    activeApiId: getStoredVal('activeApiId', ''),
+    uiPos: getStoredVal('uiPos', { x: 16, y: 80 }),
+
+    pinned: false,
+    hidden: false,
+    expanded: false,
+    activeTab: 'main',
+    isDragging: false,
+    suppressNextClick: false,
+    keysVisible: false,
+
+    questionsMap: new Map(),      // qId -> { id, text, type, options, answers, source, imageUrl }
+    aiCache: getStoredVal('aiGlobalCache', {}),
+    wrongAnswersMap: new Map(),   // key -> Set(normalized wrong text)
+    inFlightAiKeys: new Set(),
+    solvedLockKeys: new Set(),
+    keyCooldowns: new Map(),      // key -> timestamp ms
+    fetchedModelsMap: {},         // provider -> string[]
+
+    lastQuestionKey: '',
+    aiStatus: 'idle',             // idle | working | ok | warn | error
+    aiStatusMsg: 'Chưa kiểm tra API',
+
+    shadow: null,
+    host: null,
+    ghostBar: null,
+    toastWrap: null,
+  };
+
+  if (!state.apiProfiles.some((p) => p.id === state.activeApiId)) {
+    state.activeApiId = state.apiProfiles[0].id;
+    GM_setValue('activeApiId', state.activeApiId);
+  }
+
+  function getActiveProfile() {
+    return state.apiProfiles.find((p) => p.id === state.activeApiId) || state.apiProfiles[0];
+  }
+
+  // -------------------- ANTI-CHEAT SPOOFING --------------------
+  function installAntiCheat() {
+    if (!state.antiCheatEnabled) return;
+    try {
+      const defineConst = (obj, prop, val) => {
         try {
-            return GM_getValue(key, fallback) ?? fallback;
-        } catch {
-            return fallback;
-        }
+          Object.defineProperty(obj, prop, { get: () => val, configurable: true });
+        } catch {}
+      };
+      defineConst(document, 'hidden', false);
+      defineConst(document, 'webkitHidden', false);
+      defineConst(document, 'visibilityState', 'visible');
+      defineConst(document, 'webkitVisibilityState', 'visible');
+      try {
+        document.hasFocus = () => true;
+      } catch {}
+
+      const blockedEvents = new Set(['visibilitychange', 'webkitvisibilitychange', 'blur', 'focusout', 'mouseleave']);
+      const origDocAdd = document.addEventListener.bind(document);
+      const origWinAdd = win.addEventListener.bind(win);
+
+      document.addEventListener = function (type, listener, options) {
+        if (blockedEvents.has(String(type).toLowerCase())) return;
+        return origDocAdd(type, listener, options);
+      };
+      win.addEventListener = function (type, listener, options) {
+        if (blockedEvents.has(String(type).toLowerCase())) return;
+        return origWinAdd(type, listener, options);
+      };
+    } catch {}
+  }
+  installAntiCheat();
+
+  // -------------------- NETWORK INTERCEPTION (OPEN-ONLY SAFE HOOK) --------------------
+  function shouldInspectGameUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const u = url.toLowerCase();
+    if (
+      u.includes('notif.') ||
+      u.includes('_nsocket') ||
+      u.includes('sockupg') ||
+      u.includes('socket.io') ||
+      u.includes('eio=') ||
+      u.includes('transport=polling') ||
+      u.includes('sentry') ||
+      u.includes('gtag') ||
+      u.includes('analytics') ||
+      u.includes('googleapis.com') ||
+      u.includes('api.groq.com') ||
+      u.includes('openrouter.ai') ||
+      u.includes('api.cerebras.ai') ||
+      u.includes('api.mistral.ai') ||
+      u.includes('api.openai.com')
+    ) {
+      return false;
+    }
+    return (
+      u.includes('/_gameapi/') ||
+      u.includes('/play-api/') ||
+      u.includes('/api/') ||
+      u.includes('/rejoin') ||
+      u.includes('/join') ||
+      u.includes('/proceed') ||
+      u.includes('/game') ||
+      u.includes('/quiz') ||
+      u.includes('/attempt') ||
+      u.includes('/submit')
+    );
+  }
+
+  function stripHtml(html) {
+    if (!html) return '';
+    return String(html)
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function normText(s) {
+    return String(s || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function ingestQuestionObj(q) {
+    if (!q || typeof q !== 'object') return;
+    const qId = String(q._id || q.id || q.questionId || '');
+    const struct = q.structure || q;
+    const qText = stripHtml(struct.query?.text || q.query?.text || q.question || q.text || '');
+    const qMedia = struct.query?.media || q.query?.media || [];
+    let imageUrl = '';
+    if (Array.isArray(qMedia)) {
+      const imgObj = qMedia.find((m) => m && (m.type === 'image' || m.url));
+      if (imgObj?.url) imageUrl = imgObj.url;
     }
 
-    function write(key, value) {
-        GM_setValue(key, value);
+    const rawOpts = struct.options || q.options || [];
+    const options = Array.isArray(rawOpts)
+      ? rawOpts.map((o) => stripHtml(o?.text || o?.label || o?.value || (typeof o === 'string' ? o : ''))).filter(Boolean)
+      : [];
+
+    const answers = [];
+    const rawAns = struct.answer ?? q.answer ?? q.correctAnswer ?? q.correctAnswers;
+    if (rawAns !== undefined && rawAns !== null && rawAns !== -1) {
+      if (Array.isArray(rawAns)) {
+        rawAns.forEach((a) => {
+          if (typeof a === 'number' && options[a] !== undefined) answers.push(options[a]);
+          else if (typeof a === 'string') answers.push(stripHtml(a));
+          else if (a && typeof a === 'object' && a.text) answers.push(stripHtml(a.text));
+        });
+      } else if (typeof rawAns === 'number' && options[rawAns] !== undefined) {
+        answers.push(options[rawAns]);
+      } else if (typeof rawAns === 'string') {
+        answers.push(stripHtml(rawAns));
+      } else if (typeof rawAns === 'object' && rawAns.text) {
+        answers.push(stripHtml(rawAns.text));
+      }
     }
 
-    function clamp(value, min, max) {
-        return Math.max(min, Math.min(max, value));
-    }
+    if (!qId && !qText) return;
+    const key = qId || 'txt_' + normText(qText).slice(0, 60);
+    const existing = state.questionsMap.get(key);
 
-    function validColor(value) {
-        return /^#[0-9a-f]{6}$/i.test(String(value));
-    }
-
-    function uniqueKeys(value) {
-        return [...new Set(
-            String(value || '')
-                .split(/[,;\r\n]+/)
-                .map(key => key.trim())
-                .filter(Boolean)
-        )];
-    }
-
-    function newProfile(provider = 'groq') {
-        return {
-            id: crypto.randomUUID(),
-            name: '',
-            provider,
-            model: PROVIDERS[provider].model,
-            keys: ''
-        };
-    }
-
-    function validateSettings(input = {}) {
-        const result = structuredClone(DEFAULTS);
-
-        if (input.theme === 'glass') {
-            result.theme = 'glass';
-        }
-
-        for (const key of ['accent', 'background', 'highlight']) {
-            if (validColor(input[key])) {
-                result[key] = input[key];
-            }
-        }
-
-        for (const key of [
-            'reflection',
-            'animation',
-            'notifications',
-            'pinned'
-        ]) {
-            if (typeof input[key] === 'boolean') {
-                result[key] = input[key];
-            }
-        }
-
-        if (Number.isFinite(input.opacity)) {
-            result.opacity = clamp(input.opacity, 25, 100);
-        }
-
-        if (Number.isFinite(input.blur)) {
-            result.blur = clamp(input.blur, 0, 48);
-        }
-
-        if (
-            typeof input.logo === 'string' &&
-            /^https:\/\//i.test(input.logo)
-        ) {
-            result.logo = input.logo;
-        }
-
-        if (
-            Number.isFinite(input.position?.x) &&
-            Number.isFinite(input.position?.y)
-        ) {
-            result.position = {
-                x: input.position.x,
-                y: input.position.y
-            };
-        }
-
-        return result;
-    }
-
-    const legacySettings = {
-        accent: read('uiAccentColor', DEFAULTS.accent),
-        background: read('uiBgColor', DEFAULTS.background),
-        highlight: read('answerColor', DEFAULTS.highlight),
-        logo: read('logoUrl', DEFAULT_LOGO),
-        position: read('uiPos', DEFAULTS.position),
-        notifications: read('notificationsEnabled', true)
+    const entry = {
+      id: key,
+      text: qText || existing?.text || '',
+      type: String(q.type || struct.kind || existing?.type || 'MCQ').toUpperCase(),
+      options: options.length ? options : existing?.options || [],
+      answers: answers.length ? answers : existing?.answers || [],
+      source: answers.length ? 'game' : existing?.source || 'none',
+      imageUrl: imageUrl || existing?.imageUrl || '',
     };
 
-    let settings = validateSettings({
-        ...legacySettings,
-        ...read('qk_settings_v14', {})
+    if (entry.answers.length > 0) {
+      state.solvedLockKeys.add(entry.id);
+      if (entry.text) state.solvedLockKeys.add('txt_' + normText(entry.text).slice(0, 60));
+    }
+
+    state.questionsMap.set(key, entry);
+  }
+
+  function scanGamePayload(obj, depth = 0) {
+    if (!obj || typeof obj !== 'object' || depth > 8) return;
+    if (Array.isArray(obj)) {
+      obj.forEach((item) => scanGamePayload(item, depth + 1));
+      return;
+    }
+
+    const possibleQId = String(obj.questionId || obj._id || obj.id || '');
+    const isAttemptFeedback =
+      obj.isCorrect !== undefined ||
+      obj.correctAnswer !== undefined ||
+      obj.correctAnswers !== undefined ||
+      (obj.data && (obj.data.correctAnswer !== undefined || obj.data.answer !== undefined));
+
+    if (isAttemptFeedback) {
+      const targetQ =
+        (possibleQId && state.questionsMap.get(possibleQId)) ||
+        findQuestionByDomText();
+
+      const revealed = [];
+      const ansField =
+        obj.correctAnswer ??
+        obj.correctAnswers ??
+        obj.data?.correctAnswer ??
+        obj.data?.correctAnswers ??
+        obj.data?.answer;
+
+      if (ansField !== undefined && ansField !== null) {
+        const arr = Array.isArray(ansField) ? ansField : [ansField];
+        arr.forEach((a) => {
+          if (typeof a === 'number' && targetQ?.options?.[a]) {
+            revealed.push(targetQ.options[a]);
+          } else if (typeof a === 'string') {
+            revealed.push(stripHtml(a));
+          } else if (a && typeof a === 'object' && a.text) {
+            revealed.push(stripHtml(a.text));
+          }
+        });
+      }
+      if (targetQ && revealed.length > 0) {
+        updateQuestionWithVerifiedAnswer(targetQ.id, revealed);
+      }
+    }
+
+    if (obj.structure && (obj.structure.query || obj.structure.options)) {
+      ingestQuestionObj(obj);
+    } else if ((obj.query || obj.question) && obj.options) {
+      ingestQuestionObj(obj);
+    }
+
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k === 'questions' && obj.questions && typeof obj.questions === 'object') {
+        if (Array.isArray(obj.questions)) {
+          obj.questions.forEach((q) => ingestQuestionObj(q));
+        } else {
+          Object.values(obj.questions).forEach((q) => ingestQuestionObj(q));
+        }
+      } else if (typeof obj[k] === 'object') {
+        scanGamePayload(obj[k], depth + 1);
+      }
+    }
+  }
+
+  function installNetworkHooks() {
+    try {
+      const origFetch = win.fetch;
+      if (typeof origFetch === 'function') {
+        win.fetch = async function (...args) {
+          const res = await origFetch.apply(this, args);
+          try {
+            const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+            if (shouldInspectGameUrl(url)) {
+              const clone = res.clone();
+              clone.text().then((txt) => {
+                if (txt && (txt.startsWith('{') || txt.startsWith('['))) {
+                  try {
+                    scanGamePayload(JSON.parse(txt));
+                    renderAnswersMenu();
+                    highlightCorrectAnswers();
+                  } catch {}
+                }
+              }).catch(() => {});
+            }
+          } catch {}
+          return res;
+        };
+      }
+    } catch {}
+
+    try {
+      const origOpen = win.XMLHttpRequest.prototype.open;
+      win.XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        try {
+          if (shouldInspectGameUrl(String(url || ''))) {
+            this.addEventListener('load', function () {
+              try {
+                if (this.responseType && this.responseType !== 'text' && this.responseType !== 'json') return;
+                const txt = this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText;
+                if (txt && (txt.startsWith('{') || txt.startsWith('['))) {
+                  scanGamePayload(JSON.parse(txt));
+                  renderAnswersMenu();
+                  highlightCorrectAnswers();
+                }
+              } catch {}
+            });
+          }
+        } catch {}
+        return origOpen.call(this, method, url, ...rest);
+      };
+    } catch {}
+  }
+  installNetworkHooks();
+
+  // -------------------- PAGE STYLES (CHỈ DẤU TÍCH ✓, KHÔNG VIỀN BAO QUANH) --------------------
+  function injectPageStyles() {
+    let style = document.getElementById('qk-page-style');
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'qk-page-style';
+      (document.head || document.documentElement).appendChild(style);
+    }
+    style.textContent = `
+      :root {
+        --qk-ans-color: ${state.answerColor};
+      }
+      .qk-correct-ans {
+        position: relative !important;
+      }
+      .qk-badge {
+        position: absolute !important;
+        top: 6px !important;
+        right: 6px !important;
+        width: 22px !important;
+        height: 22px !important;
+        border-radius: 999px !important;
+        background: var(--qk-ans-color, #22c55e) !important;
+        color: #ffffff !important;
+        font-family: system-ui, -apple-system, sans-serif !important;
+        font-size: 13px !important;
+        font-weight: 800 !important;
+        line-height: 22px !important;
+        text-align: center !important;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+        z-index: 9999 !important;
+        pointer-events: none !important;
+        user-select: none !important;
+      }
+    `;
+  }
+
+  // -------------------- DOM VISIBILITY & EXTRACTION --------------------
+  function isElementVisible(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const cs = win.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }
+
+  function extractTextWithLatex(el) {
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll('.qk-badge').forEach((b) => b.remove());
+    clone.querySelectorAll('.katex').forEach((k) => {
+      const tex = k.querySelector('annotation[encoding="application/x-tex"]');
+      if (tex && tex.textContent) {
+        k.replaceWith(document.createTextNode(' ' + tex.textContent.trim() + ' '));
+      }
+    });
+    return (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function getQuestionTextElement() {
+    const selectors = [
+      '[data-testid="question-container-text"]',
+      '.question-text-color',
+      '.question-text',
+      '[class*="question-text"]',
+      '[class*="QuestionText"]',
+      '.query-text',
+    ];
+    for (const sel of selectors) {
+      const els = Array.from(document.querySelectorAll(sel)).filter(isElementVisible);
+      if (els.length > 0) return els[0];
+    }
+    return null;
+  }
+
+  function getOptionElements() {
+    const selectors = [
+      '[data-testid^="option-"]',
+      '.option',
+      '[class*="option-card"]',
+      '[class*="OptionCard"]',
+      'button.answer-option',
+      '[role="option"]',
+    ];
+    for (const sel of selectors) {
+      const els = Array.from(document.querySelectorAll(sel)).filter((el) => {
+        if (!isElementVisible(el)) return false;
+        const txt = extractTextWithLatex(el);
+        return txt.length > 0 || el.querySelector('img');
+      });
+      if (els.length >= 2) return els;
+    }
+    return [];
+  }
+
+  function extractQuestionFromDom() {
+    const qEl = getQuestionTextElement();
+    const text = extractTextWithLatex(qEl);
+    const optEls = getOptionElements();
+    const options = optEls.map((el) => extractTextWithLatex(el)).filter(Boolean);
+
+    let imageUrl = '';
+    const imgs = Array.from(document.querySelectorAll('img')).filter((img) => {
+      if (!isElementVisible(img)) return false;
+      const src = img.currentSrc || img.src || '';
+      if (!src || src.startsWith('data:image/svg') || src.includes('avatar') || src.includes('logo')) return false;
+      const r = img.getBoundingClientRect();
+      return r.width >= 60 && r.height >= 60;
+    });
+    if (imgs.length > 0) imageUrl = imgs[0].currentSrc || imgs[0].src || '';
+
+    const blankInput = Array.from(document.querySelectorAll('input[type="text"], textarea')).find(isElementVisible);
+    const type = blankInput && optEls.length === 0 ? 'BLANK' : 'MCQ';
+
+    return { text, options, optEls, imageUrl, type, blankInput };
+  }
+
+  function getCurrentQuestionId() {
+    const dom = extractQuestionFromDom();
+    const normDom = normText(dom.text);
+    if (normDom) {
+      for (const [id, q] of state.questionsMap.entries()) {
+        if (q.text && (normText(q.text) === normDom || normDom.includes(normText(q.text)) || normText(q.text).includes(normDom))) {
+          return id;
+        }
+      }
+      return 'txt_' + normDom.slice(0, 60);
+    }
+    return '';
+  }
+
+  function findQuestionByDomText() {
+    const qId = getCurrentQuestionId();
+    return qId ? state.questionsMap.get(qId) || null : null;
+  }
+
+  // -------------------- WRONG / VERIFIED ANSWER HANDLING --------------------
+  function clearAllAnswerMarks() {
+    document.querySelectorAll('.qk-correct-ans').forEach((el) => {
+      el.classList.remove('qk-correct-ans');
+      el.removeAttribute('data-qk-marked');
+    });
+    document.querySelectorAll('.qk-badge').forEach((b) => b.remove());
+  }
+
+  function markOptionAsWrong(qKey, wrongText) {
+    if (!qKey || !wrongText) return;
+    if (!state.wrongAnswersMap.has(qKey)) state.wrongAnswersMap.set(qKey, new Set());
+    state.wrongAnswersMap.get(qKey).add(normText(wrongText));
+
+    const q = state.questionsMap.get(qKey);
+    if (q && Array.isArray(q.answers)) {
+      q.answers = q.answers.filter((a) => normText(a) !== normText(wrongText));
+    }
+
+    getOptionElements().forEach((el) => {
+      if (normText(extractTextWithLatex(el)) === normText(wrongText)) {
+        el.classList.remove('qk-correct-ans');
+        el.removeAttribute('data-qk-marked');
+        el.querySelectorAll('.qk-badge').forEach((b) => b.remove());
+      }
+    });
+  }
+
+  function updateQuestionWithVerifiedAnswer(qKey, verifiedList) {
+    if (!qKey || !Array.isArray(verifiedList) || verifiedList.length === 0) return;
+    const dom = extractQuestionFromDom();
+    let q = state.questionsMap.get(qKey);
+    if (!q) {
+      q = {
+        id: qKey,
+        text: dom.text,
+        type: dom.type,
+        options: dom.options,
+        answers: [],
+        source: 'verified',
+        imageUrl: dom.imageUrl,
+      };
+      state.questionsMap.set(qKey, q);
+    }
+    q.answers = verifiedList;
+    q.source = 'verified';
+    state.solvedLockKeys.add(qKey);
+    if (q.text) {
+      const txtKey = 'txt_' + normText(q.text).slice(0, 60);
+      state.solvedLockKeys.add(txtKey);
+      cacheSaveAnswer(q.text, q.options, verifiedList);
+    }
+    clearAllAnswerMarks();
+    highlightCorrectAnswers();
+    renderAnswersMenu();
+  }
+
+  function isElementColorLike(el, targetHue) {
+    try {
+      const cs = win.getComputedStyle(el);
+      const colors = [cs.backgroundColor, cs.borderColor, cs.borderTopColor];
+      for (const c of colors) {
+        const m = String(c || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+        if (!m) continue;
+        const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+        if (targetHue === 'green' && g > r + 28 && g > b + 20 && g > 110) return true;
+        if (targetHue === 'red' && r > g + 35 && r > b + 35 && r > 130) return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function checkWrongAndCaptureRevealedAnswer() {
+    const dom = extractQuestionFromDom();
+    if (!dom.text || dom.optEls.length === 0) return;
+    const qKey = getCurrentQuestionId();
+    if (!qKey) return;
+
+    const wrongFound = [];
+    const greenFound = [];
+
+    dom.optEls.forEach((el) => {
+      const cls = String(el.className || '').toLowerCase();
+      const attrCorrect = el.getAttribute('data-correct');
+      const txt = extractTextWithLatex(el);
+      if (!txt) return;
+
+      if (attrCorrect === 'false' || cls.includes('incorrect') || cls.includes('wrong') || isElementColorLike(el, 'red')) {
+        wrongFound.push(txt);
+      } else if (attrCorrect === 'true' || (cls.includes('correct') && !cls.includes('incorrect') && !cls.includes('qk-correct')) || isElementColorLike(el, 'green')) {
+        greenFound.push(txt);
+      }
     });
 
-    let profiles = read('apiProfiles', []);
-
-    if (!Array.isArray(profiles)) profiles = [];
-
-    profiles = profiles.filter(profile =>
-        profile &&
-        Object.hasOwn(PROVIDERS, profile.provider) &&
-        typeof profile.id === 'string'
-    );
-
-    if (!profiles.length) {
-        profiles = [newProfile()];
+    if (wrongFound.length > 0) {
+      wrongFound.forEach((w) => markOptionAsWrong(qKey, w));
     }
 
-    let activeId = read('activeApiId', profiles[0].id);
-
-    if (!profiles.some(p => p.id === activeId)) {
-        activeId = profiles[0].id;
+    if (greenFound.length > 0) {
+      updateQuestionWithVerifiedAnswer(qKey, greenFound);
+      return;
     }
 
-    let history = read('qk_study_history', []);
+    if (wrongFound.length > 0) {
+      const wrongSet = state.wrongAnswersMap.get(qKey) || new Set();
+      const remaining = dom.options.filter((o) => !wrongSet.has(normText(o)));
+      if (remaining.length === 1) {
+        updateQuestionWithVerifiedAnswer(qKey, remaining);
+      }
+    }
+  }
 
-    if (!Array.isArray(history)) history = [];
+  // -------------------- HIGHLIGHTING (CHECKMARK ONLY) --------------------
+  function markSingleOptionElement(el) {
+    if (!el || el.getAttribute('data-qk-marked') === '1') return;
+    el.classList.add('qk-correct-ans');
+    el.setAttribute('data-qk-marked', '1');
+    if (!el.querySelector('.qk-badge')) {
+      const badge = document.createElement('span');
+      badge.className = 'qk-badge';
+      badge.textContent = '✓';
+      el.appendChild(badge);
+    }
+  }
 
-    history = history.filter(item =>
-        item &&
-        typeof item.question === 'string' &&
-        typeof item.answer === 'string'
-    ).slice(0, 100);
+  function findBestAnswerMatch(ansText, optEls) {
+    const target = normText(ansText);
+    if (!target) return null;
+    for (const el of optEls) {
+      if (normText(extractTextWithLatex(el)) === target) return el;
+    }
+    for (const el of optEls) {
+      const t = normText(extractTextWithLatex(el));
+      if (t && (t.includes(target) || target.includes(t))) return el;
+    }
+    const letterMatch = target.match(/^([abcd])(?:[.):\s]|$)/i);
+    if (letterMatch) {
+      const idx = 'abcd'.indexOf(letterMatch[1].toLowerCase());
+      if (idx >= 0 && optEls[idx]) return optEls[idx];
+    }
+    return null;
+  }
 
-    const state = {
-        expanded: false,
-        hidden: false,
-        dragging: false,
-        busy: false,
-        dirty: false,
-        currentTab: 'main',
-        models: {},
-        revision: 0
+  function highlightCorrectAnswers() {
+    if (!state.ansEnabled) {
+      clearAllAnswerMarks();
+      updateGhostBar(null);
+      return;
+    }
+
+    const dom = extractQuestionFromDom();
+    if (!dom.text) {
+      updateGhostBar(null);
+      return;
+    }
+
+    const qKey = getCurrentQuestionId();
+    let q = qKey ? state.questionsMap.get(qKey) : null;
+
+    if ((!q || !q.answers || q.answers.length === 0) && dom.text) {
+      const cached = cacheLoadAnswer(dom.text, dom.options);
+      if (cached && cached.length > 0) {
+        q = {
+          id: qKey || 'txt_' + normText(dom.text).slice(0, 60),
+          text: dom.text,
+          type: dom.type,
+          options: dom.options,
+          answers: cached,
+          source: 'cache',
+        };
+        state.questionsMap.set(q.id, q);
+        state.solvedLockKeys.add(q.id);
+      }
+    }
+
+    if (!q || !q.answers || q.answers.length === 0) {
+      updateGhostBar(null);
+      return;
+    }
+
+    const wrongSet = state.wrongAnswersMap.get(q.id) || new Set();
+    const validAnswers = q.answers.filter((a) => !wrongSet.has(normText(a)));
+    if (validAnswers.length === 0) {
+      clearAllAnswerMarks();
+      updateGhostBar(null);
+      return;
+    }
+
+    clearAllAnswerMarks();
+    validAnswers.forEach((ans) => {
+      const matched = findBestAnswerMatch(ans, dom.optEls);
+      if (matched) markSingleOptionElement(matched);
+    });
+
+    updateGhostBar(validAnswers.join(' | '));
+  }
+
+  function highlightCorrectAnswersAI() {
+    highlightCorrectAnswers();
+  }
+
+  function toggleAnswersEn() {
+    state.ansEnabled = !state.ansEnabled;
+    GM_setValue('ansEnabled', state.ansEnabled);
+    const chk = state.shadow?.querySelector('#chk-ans');
+    if (chk) chk.checked = state.ansEnabled;
+    toggleAllInjectedAnswers();
+  }
+
+  function toggleAllInjectedAnswers() {
+    if (!state.ansEnabled) {
+      clearAllAnswerMarks();
+      updateGhostBar(null);
+    } else {
+      highlightCorrectAnswers();
+    }
+  }
+
+  // -------------------- AI CACHE, PROVIDERS & VISION --------------------
+  function makeCacheKey(qText, options) {
+    return normText(qText) + '||' + (options || []).map(normText).join('|');
+  }
+
+  function cacheLoadAnswer(qText, options) {
+    const k = makeCacheKey(qText, options);
+    return state.aiCache[k] || null;
+  }
+
+  function cacheSaveAnswer(qText, options, answers) {
+    if (!qText || !Array.isArray(answers) || answers.length === 0) return;
+    const k = makeCacheKey(qText, options);
+    state.aiCache[k] = answers;
+    const keys = Object.keys(state.aiCache);
+    if (keys.length > 200) {
+      delete state.aiCache[keys[0]];
+    }
+    GM_setValue('aiGlobalCache', state.aiCache);
+  }
+
+  function isReasoningModel(model) {
+    return /gpt-oss|o1|o3|o4|deepseek-r1|qwq|thinking/i.test(model || '');
+  }
+
+  function supportsReasoningEffort(provider, model) {
+    return (provider === 'groq' || provider === 'openai' || provider === 'openrouter') && /gpt-oss|o1|o3|o4/i.test(model || '');
+  }
+
+  function cleanAiText(raw) {
+    return String(raw || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+      .trim();
+  }
+
+  function fetchImageAsBase64(url) {
+    return new Promise((resolve) => {
+      if (!url) return resolve(null);
+      if (url.startsWith('data:image/')) {
+        const parts = url.split(',');
+        const mime = (parts[0].match(/data:(.*?);/) || [])[1] || 'image/jpeg';
+        return resolve({ mime, data: parts[1] });
+      }
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url,
+        responseType: 'blob',
+        timeout: 8000,
+        onload: (res) => {
+          try {
+            const blob = res.response;
+            if (!blob) return resolve(null);
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const s = String(reader.result || '');
+              const parts = s.split(',');
+              const mime = (parts[0].match(/data:(.*?);/) || [])[1] || 'image/jpeg';
+              resolve(parts[1] ? { mime, data: parts[1] } : null);
+            };
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(blob);
+          } catch {
+            resolve(null);
+          }
+        },
+        onerror: () => resolve(null),
+        ontimeout: () => resolve(null),
+      });
+    });
+  }
+
+  function parseKeys(keysStr) {
+    return String(keysStr || '')
+      .split(/[\n,;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+  }
+
+  function gmRequestJson(method, url, headers, bodyObj, timeout = 18000) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method,
+        url,
+        headers,
+        data: bodyObj ? JSON.stringify(bodyObj) : undefined,
+        timeout,
+        onload: (res) => {
+          let json = null;
+          try {
+            json = JSON.parse(res.responseText || '{}');
+          } catch {}
+          resolve({ status: res.status, text: res.responseText, json });
+        },
+        onerror: (err) => reject(new Error(err?.error || 'Network error')),
+        ontimeout: () => reject(new Error('Request timeout')),
+      });
+    });
+  }
+
+  async function callSingleProviderKey(provider, model, apiKey, promptText, imageB64, isExplain) {
+    const cfg = PROVIDER_CONFIG[provider] || PROVIDER_CONFIG.groq;
+    const useVision = Boolean(imageB64 && state.visionEnabled && cfg.supportsVision(model));
+
+    if (provider === 'gemini') {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const parts = [{ text: promptText }];
+      if (useVision) {
+        parts.push({ inline_data: { mime_type: imageB64.mime, data: imageB64.data } });
+      }
+      const res = await gmRequestJson('POST', url, { 'Content-Type': 'application/json' }, {
+        contents: [{ parts }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: isExplain ? 320 : 120,
+        },
+      });
+      if (res.status === 429) throw { code: 429, msg: 'Gemini 429 Rate Limit' };
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(res.json?.error?.message || `HTTP ${res.status}`);
+      }
+      const txt = res.json?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '';
+      return cleanAiText(txt);
+    }
+
+    const endpointMap = {
+      groq: 'https://api.groq.com/openai/v1/chat/completions',
+      cerebras: 'https://api.cerebras.ai/v1/chat/completions',
+      openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+      mistral: 'https://api.mistral.ai/v1/chat/completions',
+      openai: 'https://api.openai.com/v1/chat/completions',
+    };
+    const url = endpointMap[provider];
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = location.origin;
+      headers['X-Title'] = 'Wayground Helper by quangkhoi';
+    }
+
+    const userContent = useVision
+      ? [
+          { type: 'text', text: promptText },
+          { type: 'image_url', image_url: { url: `data:${imageB64.mime};base64,${imageB64.data}` } },
+        ]
+      : promptText;
+
+    const payload = {
+      model,
+      messages: [{ role: 'user', content: userContent }],
     };
 
-    function saveSettings() {
-        write('qk_settings_v14', settings);
+    if (isReasoningModel(model)) {
+      payload.temperature = 1;
+      payload.max_completion_tokens = isExplain ? 900 : 512;
+      if (supportsReasoningEffort(provider, model)) {
+        payload.reasoning_effort = 'low';
+      }
+    } else {
+      payload.temperature = 0.2;
+      payload.max_tokens = isExplain ? 240 : 75;
     }
 
-    function saveProfiles() {
-        write('apiProfiles', profiles);
-        write('activeApiId', activeId);
+    const res = await gmRequestJson('POST', url, headers, payload);
+    if (res.status === 429) throw { code: 429, msg: `${provider} 429 Rate Limit` };
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(res.json?.error?.message || `HTTP ${res.status}`);
     }
 
-    function activeProfile() {
-        return profiles.find(p => p.id === activeId) || profiles[0];
+    const msg = res.json?.choices?.[0]?.message;
+    const rawContent = cleanAiText(msg?.content || '');
+    if (!rawContent && msg?.reasoning) {
+      return cleanAiText(msg.reasoning);
+    }
+    return rawContent;
+  }
+
+  async function callAiProvider(promptText, imageUrl = '', isExplain = false) {
+    const active = getActiveProfile();
+    const candidates = state.autoFallbackApi
+      ? [active, ...state.apiProfiles.filter((p) => p.id !== active.id)]
+      : [active];
+
+    const imageB64 = imageUrl && state.visionEnabled ? await fetchImageAsBase64(imageUrl) : null;
+    const now = Date.now();
+    let lastErr = 'Chưa có API Key hợp lệ';
+
+    for (const prof of candidates) {
+      const keys = parseKeys(prof.keys);
+      const model = (prof.model || PROVIDER_CONFIG[prof.provider]?.defaultModel || '').trim();
+      for (const key of keys) {
+        const coolUntil = state.keyCooldowns.get(key) || 0;
+        if (coolUntil > now) {
+          lastErr = `Key đang nghỉ 429 (${Math.ceil((coolUntil - now) / 1000)}s)`;
+          continue;
+        }
+        try {
+          setAiIndicatorColor('working', `Đang gọi ${prof.provider}...`);
+          const answer = await callSingleProviderKey(prof.provider, model, key, promptText, imageB64, isExplain);
+          if (answer) {
+            setAiIndicatorColor('ok', `Hoạt động tốt (${prof.provider} • ${model})`);
+            return answer;
+          }
+        } catch (err) {
+          if (err && err.code === 429) {
+            state.keyCooldowns.set(key, Date.now() + 60000);
+            setAiIndicatorColor('warn', `429 Rate Limit (${prof.provider}), đang đổi key...`);
+            lastErr = err.msg;
+            if (!state.autoFallbackApi) break;
+          } else {
+            lastErr = err?.message || String(err);
+          }
+        }
+      }
     }
 
-    saveProfiles();
+    setAiIndicatorColor('error', `Lỗi AI: ${lastErr}`);
+    throw new Error(lastErr);
+  }
 
-    // =====================================================
-    // SHADOW DOM
-    // =====================================================
+  async function fetchProviderModels(provider, apiKey) {
+    const cfg = PROVIDER_CONFIG[provider];
+    if (!cfg || !cfg.modelsEndpoint) return [];
+    let url = cfg.modelsEndpoint;
+    const headers = {};
+    if (provider === 'gemini') {
+      if (!apiKey) throw new Error('Cần nhập API Key Gemini để tải model');
+      url += `?key=${encodeURIComponent(apiKey)}`;
+    } else if (provider !== 'openrouter') {
+      if (!apiKey) throw new Error(`Cần nhập API Key ${provider} để tải model`);
+      headers.Authorization = `Bearer ${apiKey}`;
+    } else if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const res = await gmRequestJson('GET', url, headers);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(res.json?.error?.message || `HTTP ${res.status}`);
+    }
+
+    let list = [];
+    if (provider === 'gemini') {
+      list = (res.json?.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//, ''));
+    } else {
+      list = (res.json?.data || []).map((m) => m.id).filter(Boolean);
+      if (provider === 'openrouter') {
+        const freeFirst = list.filter((id) => id.includes(':free') || id === 'openrouter/free');
+        list = freeFirst.length ? freeFirst : list.slice(0, 40);
+      }
+    }
+    state.fetchedModelsMap[provider] = list;
+    return list;
+  }
+
+  function parseAiChoiceToAnswers(aiReply, options, type) {
+    const clean = cleanAiText(aiReply);
+    if (!clean) return [];
+    if (type === 'BLANK' || options.length === 0) {
+      return [clean.replace(/^đáp án\s*[:\-]\s*/i, '').trim()];
+    }
+
+    const letterHit = clean.match(/\b([A-D])\b/i);
+    if (letterHit) {
+      const idx = 'ABCD'.indexOf(letterHit[1].toUpperCase());
+      if (options[idx]) return [options[idx]];
+    }
+
+    const normReply = normText(clean);
+    for (const opt of options) {
+      if (normReply === normText(opt) || normReply.includes(normText(opt))) {
+        return [opt];
+      }
+    }
+    return [clean];
+  }
+
+  async function solveCurrentQuestionWithAi(force = false) {
+    const dom = extractQuestionFromDom();
+    if (!dom.text) return;
+
+    const qKey = getCurrentQuestionId() || 'txt_' + normText(dom.text).slice(0, 60);
+    const existing = state.questionsMap.get(qKey);
+
+    if (!force) {
+      if (state.solvedLockKeys.has(qKey)) return;
+      if (existing && existing.answers && existing.answers.length > 0) return;
+      const cached = cacheLoadAnswer(dom.text, dom.options);
+      if (cached && cached.length > 0) {
+        highlightCorrectAnswers();
+        return;
+      }
+    }
+
+    if (state.inFlightAiKeys.has(qKey)) return;
+    state.inFlightAiKeys.add(qKey);
+
+    try {
+      const wrongSet = state.wrongAnswersMap.get(qKey) || new Set();
+      const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+      const optLines = dom.options
+        .map((o, idx) => `${letters[idx] || idx + 1}. ${o}${wrongSet.has(normText(o)) ? ' [ĐÃ SAI - BỎ QUA]' : ''}`)
+        .join('\n');
+
+      const prompt =
+        dom.options.length > 0
+          ? `Chọn đúng 1 đáp án đúng nhất. Chỉ trả lời ký tự chữ cái (ví dụ: A hoặc B) và nội dung ngắn gọn.\nCâu hỏi: ${dom.text}\nCác lựa chọn:\n${optLines}`
+          : `Trả lời ngắn gọn chính xác phần điền vào chỗ trống (chỉ xuất đáp án):\nCâu hỏi: ${dom.text}`;
+
+      const reply = await callAiProvider(prompt, dom.imageUrl, false);
+      const parsed = parseAiChoiceToAnswers(reply, dom.options, dom.type);
+
+      if (parsed.length > 0) {
+        const entry = existing || {
+          id: qKey,
+          text: dom.text,
+          type: dom.type,
+          options: dom.options,
+          answers: [],
+          source: 'ai',
+          imageUrl: dom.imageUrl,
+        };
+        entry.answers = parsed;
+        entry.source = 'ai';
+        state.questionsMap.set(qKey, entry);
+        state.solvedLockKeys.add(qKey);
+        cacheSaveAnswer(dom.text, dom.options, parsed);
+        highlightCorrectAnswers();
+        renderAnswersMenu();
+        showToast('AI đã giải xong câu hỏi hiện tại', 'ok');
+      }
+    } catch (err) {
+      showToast('AI giải thất bại: ' + (err?.message || err), 'err');
+    } finally {
+      state.inFlightAiKeys.delete(qKey);
+    }
+  }
+
+  async function explainCurrentQuestionWithAi() {
+    const dom = extractQuestionFromDom();
+    const box = state.shadow?.querySelector('#explain-box');
+    if (!dom.text || !box) return;
+    box.style.display = 'block';
+    box.textContent = '⏳ Đang tạo giải thích ngắn gọn...';
+    try {
+      const optLines = dom.options.map((o, i) => `${'ABCD'[i] || i + 1}. ${o}`).join('\n');
+      const prompt = `Giải thích ngắn gọn bằng tiếng Việt (tối đa 3 câu) vì sao đáp án đúng:\nCâu hỏi: ${dom.text}\n${optLines}`;
+      const reply = await callAiProvider(prompt, dom.imageUrl, true);
+      box.textContent = reply || 'Không có nội dung phản hồi.';
+    } catch (err) {
+      box.textContent = '❌ Lỗi: ' + (err?.message || err);
+    }
+  }
+
+  async function testApi() {
+    const banner = state.shadow?.querySelector('#api-status-banner');
+    if (banner) banner.textContent = '⏳ Đang kiểm tra kết nối API...';
+    try {
+      const res = await callAiProvider('Trả lời đúng 1 chữ: OK', '', false);
+      if (banner) banner.textContent = `✅ Kết nối thành công! Phản hồi: "${res.slice(0, 40)}"`;
+      showToast('Test API thành công!', 'ok');
+    } catch (err) {
+      if (banner) banner.textContent = `❌ Lỗi: ${err?.message || err}`;
+      showToast('Test API thất bại', 'err');
+    }
+  }
+
+  function setAiIndicatorColor(status, msg = '') {
+    state.aiStatus = status;
+    if (msg) state.aiStatusMsg = msg;
+    const dot = state.shadow?.querySelector('#main-ai-indicator');
+    if (dot) {
+      dot.className = 'ai-dot ai-dot-' + status;
+      dot.title = state.aiStatusMsg;
+    }
+    const banner = state.shadow?.querySelector('#api-status-banner');
+    if (banner && msg) banner.textContent = msg;
+  }
+
+  // -------------------- NOTIFICATIONS & GHOST BAR --------------------
+  function showToast(msg, type = 'info') {
+    if (!state.notificationsEnabled || !state.toastWrap) return;
+    const item = document.createElement('div');
+    item.className = 'toast toast-' + type;
+    item.textContent = msg;
+    state.toastWrap.appendChild(item);
+    setTimeout(() => {
+      item.style.opacity = '0';
+      setTimeout(() => item.remove(), 250);
+    }, 2600);
+  }
+
+  function updateGhostBar(answerStr) {
+    if (!state.ghostBar) return;
+    if (!state.ghostModeEnabled || !answerStr) {
+      state.ghostBar.style.display = 'none';
+      return;
+    }
+    state.ghostBar.style.display = 'block';
+    state.ghostBar.textContent = '✓ ' + answerStr;
+  }
+
+  // -------------------- EXPORT & BACKUP --------------------
+  function exportQuestions(format) {
+    const list = Array.from(state.questionsMap.values());
+    if (list.length === 0) {
+      showToast('Chưa có câu hỏi nào để xuất', 'warn');
+      return;
+    }
+    let content = '';
+    let mime = 'text/plain;charset=utf-8';
+    const ext = format;
+
+    if (format === 'json') {
+      content = JSON.stringify(list, null, 2);
+      mime = 'application/json';
+    } else if (format === 'csv') {
+      const esc = (v) => '"' + String(v || '').replace(/"/g, '""') + '"';
+      content = 'Question,Answers,Source\n' + list.map((q) => `${esc(q.text)},${esc(q.answers.join(' | '))},${esc(q.source)}`).join('\n');
+      mime = 'text/csv;charset=utf-8';
+    } else {
+      content = list.map((q, i) => `Câu ${i + 1}: ${q.text}\nĐáp án: ${q.answers.join(' | ') || '(Chưa rõ)'}`).join('\n\n');
+    }
+
+    const blob = new Blob([content], { type: mime });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `wayground_answers_${Date.now()}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast(`Đã xuất ${list.length} câu (.${ext.toUpperCase()})`, 'ok');
+  }
+
+  function backupConfig() {
+    const data = {
+      logoUrl: state.logoUrl,
+      answerColor: state.answerColor,
+      uiAccentColor: state.uiAccentColor,
+      uiBgColor: state.uiBgColor,
+      apiProfiles: state.apiProfiles,
+      activeApiId: state.activeApiId,
+      autoFallbackApi: state.autoFallbackApi,
+      visionEnabled: state.visionEnabled,
+      notificationsEnabled: state.notificationsEnabled,
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'wayground_helper_config.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('Đã sao lưu cấu hình!', 'ok');
+  }
+
+  function restoreConfig(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const cfg = JSON.parse(String(reader.result || '{}'));
+        if (cfg.logoUrl) { state.logoUrl = cfg.logoUrl; GM_setValue('logoUrl', cfg.logoUrl); }
+        if (cfg.answerColor) { state.answerColor = cfg.answerColor; GM_setValue('answerColor', cfg.answerColor); }
+        if (cfg.uiAccentColor) { state.uiAccentColor = cfg.uiAccentColor; GM_setValue('uiAccentColor', cfg.uiAccentColor); }
+        if (cfg.uiBgColor) { state.uiBgColor = cfg.uiBgColor; GM_setValue('uiBgColor', cfg.uiBgColor); }
+        if (Array.isArray(cfg.apiProfiles) && cfg.apiProfiles.length) {
+          state.apiProfiles = cfg.apiProfiles;
+          GM_setValue('apiProfiles', cfg.apiProfiles);
+        }
+        if (cfg.activeApiId) { state.activeApiId = cfg.activeApiId; GM_setValue('activeApiId', cfg.activeApiId); }
+        applyThemeVariables();
+        renderAiProfileFields();
+        showToast('Đã khôi phục cấu hình!', 'ok');
+      } catch {
+        showToast('File cấu hình không hợp lệ', 'err');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // -------------------- UI THEME & COLORS --------------------
+  function hexToRgba(hex, alpha) {
+    const clean = String(hex || '#0f172a').replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+    const n = parseInt(full, 16);
+    if (isNaN(n)) return `rgba(15, 23, 42, ${alpha})`;
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+
+  function applyThemeVariables() {
+    if (!state.host) return;
+    state.host.style.setProperty('--ui-accent', state.uiAccentColor);
+    state.host.style.setProperty('--ui-accent-soft', hexToRgba(state.uiAccentColor, 0.22));
+    state.host.style.setProperty('--ui-bg-top', hexToRgba(state.uiBgColor, 0.94));
+    state.host.style.setProperty('--ui-bg-bottom', hexToRgba(state.uiBgColor, 0.86));
+    state.host.style.setProperty('--ans-color', state.answerColor);
+    injectPageStyles();
+  }
+
+  function verifyBackgroundColor() {
+    applyThemeVariables();
+  }
+
+  // -------------------- BUILD SHADOW DOM UI --------------------
+  function buildUi() {
+    if (state.host || !document.body) return;
 
     const host = document.createElement('div');
-
     host.id = 'qk-helper-host';
-
-    host.style.cssText = `
-        position:fixed;
-        inset:0;
-        z-index:2147483647;
-        pointer-events:none;
-    `;
-
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
     document.body.appendChild(host);
+    state.host = host;
 
-    const root = host.attachShadow({ mode: 'closed' });
+    const shadow = host.attachShadow({ mode: 'open' });
+    state.shadow = shadow;
 
-    const $ = id => root.getElementById(id);
-
-    const toggle = (id, text) => `
-        <label class="toggle-row">
-            <span>${text}</span>
-            <span class="switch">
-                <input type="checkbox" id="${id}">
-                <span class="slider"></span>
-            </span>
-        </label>
-    `;
-
-    root.innerHTML = `
-    <style>
+    shadow.innerHTML = `
+      <style>
         :host {
-            --accent: #ef4444;
-            --bg: #0f172a;
-            --highlight: #22c55e;
-            --opacity: .72;
-            --blur: 24px;
-            --muted: #a3afc3;
-            --line: rgba(255,255,255,.1);
-            --surface: rgba(255,255,255,.045);
-            --mx: 50%;
-            --my: 0%;
-
-            font-family:
-                -apple-system,
-                BlinkMacSystemFont,
-                "Segoe UI",
-                system-ui,
-                sans-serif;
-
-            color: #f8fafc;
-            font-size: 12px;
-            line-height: 1.45;
-            color-scheme: dark;
+          --ui-accent: #ef4444;
+          --ui-accent-soft: rgba(239, 68, 68, 0.22);
+          --ui-bg-top: rgba(15, 23, 42, 0.94);
+          --ui-bg-bottom: rgba(15, 23, 42, 0.86);
+          --ans-color: #22c55e;
+          font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+          color: #f8fafc;
         }
-
-        *, *::before, *::after {
-            box-sizing: border-box;
-            min-width: 0;
-        }
-
         * {
-            scrollbar-width: thin;
-            scrollbar-color: var(--accent) transparent;
+          box-sizing: border-box;
+          scrollbar-width: thin;
+          scrollbar-color: var(--ui-accent) rgba(255, 255, 255, 0.06);
         }
-
         *::-webkit-scrollbar {
-            width: 5px;
-            height: 5px;
+          width: 6px;
+          height: 6px;
         }
-
+        *::-webkit-scrollbar-track {
+          background: rgba(255, 255, 255, 0.05);
+          border-radius: 999px;
+          margin: 4px 0;
+        }
         *::-webkit-scrollbar-thumb {
-            background: var(--accent);
-            border-radius: 50px;
+          background: var(--ui-accent);
+          border-radius: 999px;
+          border: 1px solid rgba(0, 0, 0, 0.25);
+        }
+        *::-webkit-scrollbar-thumb:hover {
+          filter: brightness(1.18);
         }
 
-        *::-webkit-scrollbar-track,
-        *::-webkit-scrollbar-corner {
-            background: transparent;
+        .panel {
+          position: fixed;
+          width: 48px;
+          height: 48px;
+          border-radius: 14px;
+          border: 2px solid var(--ui-accent);
+          background: linear-gradient(160deg, var(--ui-bg-top), var(--ui-bg-bottom));
+          backdrop-filter: blur(14px);
+          -webkit-backdrop-filter: blur(14px);
+          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+          pointer-events: auto;
+          overflow: hidden;
+          transition: width 0.2s ease, height 0.2s ease, border-radius 0.2s ease, opacity 0.2s ease;
+          display: flex;
+          flex-direction: column;
+        }
+        .panel.expanded {
+          width: min(368px, calc(100vw - 24px));
+          height: auto;
+          max-height: min(600px, calc(100vh - 24px));
+          border-radius: 16px;
+        }
+        .panel.hidden-ui {
+          opacity: 0;
+          pointer-events: none;
         }
 
-        *::-webkit-scrollbar-button {
-            display: none;
+        .panel-header {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 0;
+          height: 44px;
+          cursor: grab;
+          touch-action: none;
+          user-select: none;
+          flex-shrink: 0;
+        }
+        .panel.expanded .panel-header {
+          padding: 8px 10px;
+          height: 54px;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .panel-header:active { cursor: grabbing; }
+
+        .logo-wrap {
+          width: 44px;
+          height: 44px;
+          border-radius: 12px;
+          overflow: hidden;
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: var(--ui-accent-soft);
+          font-weight: 800;
+          font-size: 14px;
+          color: #fff;
+        }
+        .panel.expanded .logo-wrap {
+          width: 36px;
+          height: 36px;
+          border-radius: 10px;
+          border: 1.5px solid var(--ui-accent);
+        }
+        #logo-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          pointer-events: none;
+          user-select: none;
         }
 
-        [hidden] {
-            display: none !important;
+        .header-meta, .header-actions, .tabs, .tab-body {
+          display: none;
         }
-
-        button, input, textarea, select {
-            font: inherit;
-            color: inherit;
+        .panel.expanded .header-meta {
+          display: flex;
+          flex-direction: column;
+          flex: 1;
+          min-width: 0;
         }
-
-        button {
-            cursor: pointer;
+        .panel.expanded .header-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
         }
-
-        button:disabled {
-            opacity: .5;
-            cursor: not-allowed;
+        .panel.expanded .tabs {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 4px;
+          padding: 6px 10px;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          flex-shrink: 0;
         }
-
-        button:focus-visible,
-        input:focus-visible,
-        select:focus-visible,
-        textarea:focus-visible {
-            outline: 2px solid var(--accent);
-            outline-offset: 2px;
-        }
-
-        #panel {
-            position: fixed;
-            width: 48px;
-            height: 48px;
-            display: flex;
-            flex-direction: column;
-            pointer-events: auto;
-            overflow: hidden;
-            border: 1px solid var(--accent);
-            border-radius: 15px;
-
-            background:
-                linear-gradient(
-                    145deg,
-                    color-mix(in srgb, var(--bg) 95%, white),
-                    var(--bg)
-                );
-
-            box-shadow:
-                0 12px 40px rgba(0,0,0,.34),
-                0 2px 8px rgba(0,0,0,.2);
-
-            isolation: isolate;
-        }
-
-        #panel.expanded {
-            width: min(366px, calc(100vw - 20px));
-            height: auto;
-
-            max-height:
-                min(610px, calc(100vh - 20px));
-
-            max-height:
-                min(610px, calc(100dvh - 20px));
-
-            border-radius: 21px;
-        }
-
-        #panel.glass {
-            background:
-                linear-gradient(
-                    145deg,
-                    rgba(255,255,255,.105),
-                    rgba(255,255,255,.015)
-                ),
-                color-mix(
-                    in srgb,
-                    var(--bg) var(--glass-percent),
-                    transparent
-                );
-
-            backdrop-filter:
-                blur(var(--blur))
-                saturate(165%);
-
-            -webkit-backdrop-filter:
-                blur(var(--blur))
-                saturate(165%);
-
-            border: 1px solid rgba(255,255,255,.25);
-
-            box-shadow:
-                inset 0 1px 0 rgba(255,255,255,.27),
-                inset 0 -1px 0 rgba(255,255,255,.08),
-                0 18px 55px rgba(0,0,0,.32),
-                0 4px 12px rgba(0,0,0,.15);
-        }
-
-        #panel.glass.reflection::before {
-            content: "";
-            position: absolute;
-            inset: 0;
-            border-radius: inherit;
-            pointer-events: none;
-
-            background:
-                radial-gradient(
-                    240px circle at var(--mx) var(--my),
-                    rgba(255,255,255,.115),
-                    transparent 76%
-                );
-
-            z-index: -1;
-        }
-
-        #panel.glass .card {
-            background:
-                linear-gradient(
-                    135deg,
-                    rgba(255,255,255,.105),
-                    rgba(255,255,255,.035)
-                );
-
-            border-color: rgba(255,255,255,.145);
-
-            box-shadow:
-                inset 0 1px 0 rgba(255,255,255,.08);
-        }
-
-        #panel.glass .btn:not(.primary),
-        #panel.glass .icon {
-            background: rgba(255,255,255,.1);
-
-            box-shadow:
-                inset 0 1px 0 rgba(255,255,255,.12),
-                0 2px 5px rgba(0,0,0,.08);
-        }
-
-        #panel.glass .primary {
-            background:
-                linear-gradient(
-                    145deg,
-                    color-mix(in srgb, var(--accent) 75%, white),
-                    var(--accent)
-                );
-
-            box-shadow:
-                inset 0 1px 0 rgba(255,255,255,.28),
-                0 4px 13px
-                color-mix(in srgb, var(--accent) 25%, transparent);
-        }
-
-        #panel.motion .btn,
-        #panel.motion .icon,
-        #panel.motion .theme-item,
-        #panel.motion .tab,
-        #panel.motion .slider,
-        #panel.motion .slider::before {
-            transition:
-                background .2s ease,
-                transform .2s ease,
-                border-color .2s ease,
-                filter .2s ease;
-        }
-
-        #panel.motion .btn:hover,
-        #panel.motion .icon:hover {
-            transform: translateY(-1px);
-            filter: brightness(1.12);
-        }
-
-        #panel.motion button:active {
-            transform: scale(.96);
-        }
-
-        #panel.motion .page.active {
-            animation: page-in .19s ease;
-        }
-
-        @keyframes page-in {
-            from {
-                opacity: 0;
-                transform: translateY(4px);
-            }
-
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
-
-        @supports not (backdrop-filter: blur(1px)) {
-            #panel.glass {
-                background: var(--bg);
-            }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-            * {
-                transition: none !important;
-                animation: none !important;
-            }
-        }
-
-        .header {
-            display: flex;
-            align-items: center;
-            flex-shrink: 0;
-            height: 46px;
-            gap: 10px;
-            cursor: grab;
-            touch-action: none;
-            user-select: none;
-        }
-
-        .header:active {
-            cursor: grabbing;
-        }
-
-        .expanded .header {
-            height: 62px;
-            padding: 10px 12px;
-            border-bottom: 1px solid var(--line);
-        }
-
-        .logo {
-            display: grid;
-            place-items: center;
-            width: 46px;
-            height: 46px;
-            flex-shrink: 0;
-            overflow: hidden;
-            border-radius: 14px;
-            background:
-                color-mix(in srgb, var(--accent) 25%, transparent);
-            font-size: 15px;
-            font-weight: 800;
-        }
-
-        .expanded .logo {
-            width: 39px;
-            height: 39px;
-            border-radius: 12px;
-        }
-
-        #logo {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            pointer-events: none;
-            user-select: none;
-            -webkit-user-drag: none;
-        }
-
-        .meta {
-            flex: 1;
+        .panel.expanded .tab-body {
+          display: block;
+          padding: 10px;
+          overflow-y: auto;
+          flex: 1;
         }
 
         .title {
-            font-size: 14px;
-            font-weight: 750;
-            letter-spacing: -.35px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+          font-size: 13px;
+          font-weight: 700;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
         }
-
         .credit {
-            color: var(--muted);
-            font-size: 10px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+          font-size: 10.5px;
+          color: #94a3b8;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
         }
 
-        #panel:not(.expanded) .meta,
-        #panel:not(.expanded) .head-tools,
-        #panel:not(.expanded) .tabs,
-        #panel:not(.expanded) .body {
-            display: none;
+        .ai-dot {
+          width: 10px;
+          height: 10px;
+          border-radius: 50%;
+          display: inline-block;
+          flex-shrink: 0;
+        }
+        .ai-dot-idle { background: #94a3b8 !important; box-shadow: 0 0 6px #94a3b8 !important; }
+        .ai-dot-working { background: #f59e0b !important; box-shadow: 0 0 8px #f59e0b !important; }
+        .ai-dot-ok { background: #22c55e !important; box-shadow: 0 0 8px #22c55e !important; }
+        .ai-dot-warn { background: #fb923c !important; box-shadow: 0 0 8px #fb923c !important; }
+        .ai-dot-error { background: #ef4444 !important; box-shadow: 0 0 8px #ef4444 !important; }
+
+        .icon-btn {
+          width: 26px;
+          height: 26px;
+          border-radius: 8px;
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          background: rgba(255, 255, 255, 0.06);
+          color: #e2e8f0;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 12px;
+        }
+        .icon-btn.active {
+          background: var(--ui-accent-soft);
+          border-color: var(--ui-accent);
+          color: #fff;
         }
 
-        .head-tools, .row {
-            display: flex;
-            align-items: center;
-            gap: 7px;
+        .tab-btn {
+          border: none;
+          border-radius: 8px;
+          background: transparent;
+          color: #94a3b8;
+          font-size: 11.5px;
+          font-weight: 600;
+          padding: 6px 4px;
+          cursor: pointer;
+          transition: all 0.15s;
+        }
+        .tab-btn.active {
+          background: var(--ui-accent);
+          color: #fff;
         }
 
-        .row > input,
-        .row > select {
-            flex: 1;
-        }
-
-        .icon {
-            display: inline-grid;
-            place-items: center;
-            border: 1px solid var(--line);
-            border-radius: 9px;
-            width: 29px;
-            height: 29px;
-            flex: 0 0 29px;
-            background: var(--surface);
-            font-size: 14px;
-        }
-
-        .icon.selected {
-            border-color: var(--accent);
-            background:
-                color-mix(in srgb, var(--accent) 24%, transparent);
-        }
-
-        .dot {
-            height: 10px;
-            width: 10px;
-            border-radius: 50%;
-            background: #94a3b8;
-            flex-shrink: 0;
-        }
-
-        .dot[data-state="ok"] {
-            background: #22c55e;
-            box-shadow: 0 0 12px #22c55e;
-        }
-
-        .dot[data-state="working"] {
-            background: #fbbf24;
-            box-shadow: 0 0 10px #fbbf24;
-        }
-
-        .dot[data-state="error"] {
-            background: #ef4444;
-            box-shadow: 0 0 10px #ef4444;
-        }
-
-        .dot[data-state="warn"] {
-            background: #fb923c;
-            box-shadow: 0 0 10px #fb923c;
-        }
-
-        .tabs {
-            display: grid;
-            grid-template-columns: repeat(4,minmax(0,1fr));
-            padding: 8px 10px;
-            gap: 4px;
-            flex-shrink: 0;
-            border-bottom: 1px solid var(--line);
-        }
-
-        .tab {
-            border: 0;
-            background: transparent;
-            border-radius: 10px;
-            font-size: 11.5px;
-            font-weight: 650;
-            color: var(--muted);
-            padding: 8px 2px;
-        }
-
-        .tab.active {
-            color: white;
-            background: var(--accent);
-        }
-
-        .glass .tab.active {
-            background:
-                color-mix(in srgb, var(--accent) 75%, transparent);
-
-            box-shadow:
-                inset 0 1px 0 rgba(255,255,255,.22);
-        }
-
-        .body {
-            min-height: 0;
-            overflow-y: auto;
-            overflow-x: hidden;
-            padding: 11px;
-            overscroll-behavior: contain;
-        }
-
-        .page {
-            display: none;
-        }
-
-        .page.active {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
+        .tab-pane { display: none; flex-direction: column; gap: 8px; }
+        .tab-pane.active { display: flex; }
 
         .card {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            padding: 12px;
-            border-radius: 15px;
-            border: 1px solid var(--line);
-            background: var(--surface);
+          background: rgba(255, 255, 255, 0.04);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          border-radius: 12px;
+          padding: 9px 10px;
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .card-title {
+          font-size: 10.5px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.4px;
+          color: #94a3b8;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
         }
 
-        .section-title {
-            color: var(--muted);
-            font-weight: 750;
-            font-size: 10.5px;
-            text-transform: uppercase;
-            letter-spacing: .8px;
-        }
-
-        .between {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-
-        .grid2, .grid3 {
-            display: grid;
-            gap: 8px;
-        }
-
-        .grid2 {
-            grid-template-columns: repeat(2,minmax(0,1fr));
-        }
-
-        .grid3 {
-            grid-template-columns: repeat(3,minmax(0,1fr));
-        }
-
-        .field {
-            display: flex;
-            flex-direction: column;
-            gap: 5px;
-            font-size: 11.5px;
-            color: #c5cfe0;
-        }
-
-        input:not([type="checkbox"]):not([type="range"]),
-        textarea,
-        select {
-            display: block;
-            width: 100%;
-            min-height: 35px;
-            border: 1px solid var(--line);
-            background: rgba(0,0,0,.19);
-            color: #f8fafc;
-            padding: 8px 10px;
-            border-radius: 10px;
-            font-size: 12px;
-        }
-
-        input::placeholder,
-        textarea::placeholder {
-            color: #8492a9;
-        }
-
-        select {
-            cursor: pointer;
-            text-overflow: ellipsis;
-        }
-
-        select option {
-            background: #151c2b;
-            color: white;
-        }
-
-        textarea {
-            resize: vertical;
-            min-height: 85px;
-            max-height: 220px;
-            line-height: 1.5;
-        }
-
-        input[type="color"] {
-            height: 34px;
-            padding: 3px !important;
-            cursor: pointer;
-        }
-
-        input[type="range"] {
-            width: 100%;
-            height: 16px;
-            margin: 0;
-            cursor: pointer;
-            accent-color: var(--accent);
-        }
-
-        input[type="checkbox"] {
-            accent-color: var(--accent);
-        }
-
-        .btn {
-            display: inline-flex;
-            justify-content: center;
-            align-items: center;
-            gap: 5px;
-            padding: 9px 10px;
-            min-height: 35px;
-            border-radius: 10px;
-            border: 1px solid var(--line);
-            background: rgba(255,255,255,.065);
-            font-weight: 650;
-            font-size: 11.5px;
-        }
-
-        .primary {
-            background: var(--accent);
-            border-color: transparent;
-            color: #fff;
-        }
-
-        .danger {
-            color: #fca5a5;
-        }
-
-        .muted {
-            color: var(--muted);
-            font-size: 10.5px;
-        }
-
-        .link {
-            text-decoration: none;
-            color: var(--accent);
-            font-size: 11px;
-            font-weight: 650;
-        }
-
-        .toggle-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            min-height: 25px;
-            font-size: 12px;
-            cursor: pointer;
+        .row-toggle {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 12.5px;
+          padding: 2px 0;
         }
 
         .switch {
-            width: 36px;
-            height: 21px;
-            position: relative;
-            flex-shrink: 0;
+          position: relative;
+          width: 36px;
+          height: 20px;
+          display: inline-block;
+          flex-shrink: 0;
         }
-
-        .switch input {
-            position: absolute;
-            opacity: 0;
-            inset: 0;
-            margin: 0;
-            width: 100%;
-            height: 100%;
-            cursor: pointer;
-        }
-
+        .switch input { opacity: 0; width: 0; height: 0; }
         .slider {
-            position: absolute;
-            inset: 0;
-            background: rgba(255,255,255,.15);
-            pointer-events: none;
-            border-radius: 20px;
+          position: absolute;
+          inset: 0;
+          background: rgba(255, 255, 255, 0.16);
+          border-radius: 999px;
+          cursor: pointer;
+          transition: 0.2s;
         }
-
         .slider::before {
-            content: "";
-            position: absolute;
-            width: 15px;
-            height: 15px;
-            left: 3px;
-            top: 3px;
-            background: #fff;
-            border-radius: 50%;
-            box-shadow: 0 2px 4px rgba(0,0,0,.25);
+          content: '';
+          position: absolute;
+          width: 14px;
+          height: 14px;
+          left: 3px;
+          top: 3px;
+          background: #fff;
+          border-radius: 50%;
+          transition: 0.2s;
         }
-
         .switch input:checked + .slider {
-            background: var(--accent);
+          background: var(--ui-accent);
         }
-
         .switch input:checked + .slider::before {
-            transform: translateX(15px);
+          transform: translateX(16px);
         }
 
-        .switch input:focus-visible + .slider {
-            outline: 2px solid white;
-            outline-offset: 2px;
+        .grid-2 {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 7px;
+        }
+        .grid-3 {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 7px;
+        }
+        .flex-row {
+          display: flex;
+          gap: 6px;
+          align-items: center;
         }
 
-        .theme-item {
-            border: 1px solid var(--line);
-            border-radius: 13px;
-            background: rgba(255,255,255,.035);
-            padding: 7px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 7px;
-            font-weight: 600;
+        .field {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .field-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 11px;
+          color: #cbd5e1;
+        }
+        .guide-link {
+          color: var(--ui-accent);
+          text-decoration: none;
+          font-size: 10.5px;
+          font-weight: 600;
+        }
+        .guide-link:hover { text-decoration: underline; }
+
+        input[type="text"], select, textarea {
+          width: 100%;
+          background: rgba(15, 23, 42, 0.65);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          border-radius: 8px;
+          color: #f8fafc;
+          padding: 6px 8px;
+          font-size: 12px;
+          outline: none;
+          font-family: inherit;
+        }
+        input:focus, select:focus, textarea:focus {
+          border-color: var(--ui-accent);
+        }
+        input[type="checkbox"] {
+          accent-color: var(--ui-accent);
+        }
+        input[type="color"] {
+          width: 100%;
+          height: 28px;
+          padding: 2px;
+          border-radius: 8px;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          background: rgba(15, 23, 42, 0.65);
+          cursor: pointer;
+        }
+        textarea#api-keys {
+          resize: vertical;
+          min-height: 46px;
+          max-height: 90px;
+          font-family: ui-monospace, monospace;
+          font-size: 11px;
+        }
+        textarea#api-keys.masked {
+          -webkit-text-security: disc;
         }
 
-        .theme-item.active {
-            border-color: var(--accent);
-            background:
-                color-mix(in srgb, var(--accent) 13%, transparent);
+        .btn {
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          border-radius: 8px;
+          background: rgba(255, 255, 255, 0.08);
+          color: #f8fafc;
+          padding: 7px 10px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          white-space: nowrap;
+        }
+        .btn:hover { background: rgba(255, 255, 255, 0.14); }
+        .btn-primary {
+          background: var(--ui-accent);
+          border-color: var(--ui-accent);
+          color: #fff;
+        }
+        .btn-primary:hover { filter: brightness(1.1); background: var(--ui-accent); }
+        .btn-sm { padding: 5px 8px; font-size: 11px; }
+
+        #explain-box {
+          display: none;
+          background: rgba(0, 0, 0, 0.35);
+          border-left: 3px solid var(--ui-accent);
+          border-radius: 8px;
+          padding: 8px;
+          font-size: 11.5px;
+          line-height: 1.45;
+          max-height: 120px;
+          overflow-y: auto;
         }
 
-        .preview {
-            width: 100%;
-            height: 62px;
-            border-radius: 9px;
-            padding: 9px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            overflow: hidden;
+        #api-status-banner {
+          font-size: 11px;
+          padding: 6px 8px;
+          border-radius: 8px;
+          background: rgba(255, 255, 255, 0.05);
+          color: #cbd5e1;
+          word-break: break-word;
         }
 
-        .preview.classic {
-            background: #111827;
+        #ans-list {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          max-height: 360px;
+          overflow-y: auto;
+        }
+        .ans-item {
+          background: rgba(255, 255, 255, 0.04);
+          border: 1px solid rgba(255, 255, 255, 0.07);
+          border-radius: 9px;
+          padding: 7px 8px;
+          font-size: 11.5px;
+        }
+        .ans-q { font-weight: 600; margin-bottom: 4px; color: #e2e8f0; }
+        .ans-pill {
+          display: inline-block;
+          background: var(--ui-accent-soft);
+          border: 1px solid var(--ui-accent);
+          color: #fff;
+          border-radius: 6px;
+          padding: 2px 7px;
+          font-size: 11px;
+          cursor: pointer;
+          margin: 2px 4px 0 0;
         }
 
-        .preview.liquid {
-            background:
-                radial-gradient(
-                    circle at 25% 20%,
-                    var(--accent),
-                    transparent 65%
-                ),
-                linear-gradient(145deg,#364367,#111827);
+        .ghost-bar {
+          position: fixed;
+          bottom: 12px;
+          left: 50%;
+          transform: translateX(-50%);
+          background: rgba(15, 23, 42, 0.85);
+          border: 1px solid var(--ui-accent);
+          color: #f8fafc;
+          padding: 5px 12px;
+          border-radius: 999px;
+          font-size: 12px;
+          font-weight: 600;
+          pointer-events: none;
+          display: none;
+          backdrop-filter: blur(8px);
         }
 
-        .preview span {
-            border-radius: 5px;
-            display: block;
-            height: 10px;
-            background: rgba(255,255,255,.15);
+        .toast-wrap {
+          position: fixed;
+          top: 14px;
+          right: 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          pointer-events: none;
         }
-
-        .preview span:first-child {
-            width: 50%;
-            background: var(--accent);
+        .toast {
+          background: rgba(15, 23, 42, 0.92);
+          border-left: 3px solid var(--ui-accent);
+          color: #fff;
+          padding: 7px 11px;
+          border-radius: 8px;
+          font-size: 12px;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+          transition: opacity 0.25s;
         }
+        .toast-ok { border-left-color: #22c55e; }
+        .toast-warn { border-left-color: #f59e0b; }
+        .toast-err { border-left-color: #ef4444; }
+      </style>
 
-        .preview.liquid span {
-            background: rgba(255,255,255,.27);
-            border: 1px solid rgba(255,255,255,.22);
-            box-shadow: inset 0 1px 0 rgba(255,255,255,.15);
-        }
+      <div class="toast-wrap" id="toast-wrap"></div>
+      <div class="ghost-bar" id="qk-ghost-bar"></div>
 
-        #glass-settings {
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
+      <div class="panel" id="panel">
+        <div class="panel-header" id="panel-header">
+          <div class="logo-wrap" id="logo-wrap">
+            <img id="logo-img" draggable="false" alt="QK" />
+            <span id="logo-fallback" style="display:none">QK</span>
+          </div>
+          <div class="header-meta">
+            <div class="title">${SCRIPT_TITLE}</div>
+            <div class="credit">${SCRIPT_CREDIT}</div>
+          </div>
+          <div class="header-actions">
+            <span class="ai-dot ai-dot-idle" id="main-ai-indicator" title="Trạng thái AI"></span>
+            <button class="icon-btn" id="btn-pin" title="Ghim mở">📌</button>
+            <button class="icon-btn" id="btn-close" title="Ẩn UI (Option/Ctrl)">✕</button>
+          </div>
+        </div>
 
-        .key-wrap {
-            position: relative;
-        }
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="main">Chính</button>
+          <button class="tab-btn" data-tab="answers" id="tab-ans-btn">Đáp án 0</button>
+          <button class="tab-btn" data-tab="ai">AI (5 Free)</button>
+          <button class="tab-btn" data-tab="settings">Cài đặt</button>
+        </div>
 
-        #keys {
-            padding-right: 42px;
-        }
-
-        #show-keys {
-            position: absolute;
-            right: 4px;
-            top: 3px;
-            border: 0;
-            background: transparent;
-        }
-
-        #status {
-            font-size: 11px;
-            padding: 9px 10px;
-            border-radius: 10px;
-            background: var(--surface);
-            color: var(--muted);
-            overflow-wrap: anywhere;
-        }
-
-        #status[data-state="ok"] {
-            background: rgba(34,197,94,.11);
-            color: #86efac;
-        }
-
-        #status[data-state="error"] {
-            background: rgba(239,68,68,.12);
-            color: #fca5a5;
-        }
-
-        #status[data-state="working"],
-        #status[data-state="warn"] {
-            color: #fcd34d;
-            background: rgba(245,158,11,.1);
-        }
-
-        #study-result {
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-            line-height: 1.65;
-            max-height: 210px;
-            overflow-y: auto;
-            border-left: 3px solid var(--highlight);
-            padding: 10px;
-            border-radius: 9px;
-            background: rgba(0,0,0,.16);
-        }
-
-        .history-item {
-            overflow-wrap: anywhere;
-        }
-
-        .history-answer {
-            white-space: pre-wrap;
-            line-height: 1.6;
-            color: #d4deed;
-            font-size: 11.5px;
-        }
-
-        #history-list {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        details summary {
-            cursor: pointer;
-            color: var(--muted);
-        }
-
-        details[open] summary {
-            margin-bottom: 9px;
-        }
-
-        .footer {
-            position: sticky;
-            bottom: -11px;
-            padding: 8px 0 11px;
-            background:
-                linear-gradient(
-                    transparent,
-                    var(--bg) 28%
-                );
-
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .glass .footer {
-            background: transparent;
-            backdrop-filter: blur(18px);
-            -webkit-backdrop-filter: blur(18px);
-            border-radius: 11px;
-        }
-
-        #toast {
-            position: fixed;
-            right: 15px;
-            top: 15px;
-            max-width: min(320px,90vw);
-            padding: 11px 15px;
-            background: var(--bg);
-            color: #fff;
-            pointer-events: none;
-            border: 1px solid var(--line);
-            border-left: 3px solid var(--accent);
-            border-radius: 12px;
-            box-shadow: 0 8px 30px rgba(0,0,0,.3);
-        }
-
-        @media (max-width: 320px) {
-            .grid2 {
-                grid-template-columns: 1fr;
-            }
-
-            .tab {
-                font-size: 10px;
-            }
-        }
-    </style>
-
-    <section id="panel">
-
-        <header id="header" class="header">
-            <div class="logo">
-                <img id="logo" draggable="false"
-                     referrerpolicy="no-referrer" alt="">
-                <strong id="fallback" hidden>QK</strong>
+        <div class="tab-body">
+          <!-- TAB CHÍNH -->
+          <div class="tab-pane active" id="pane-main">
+            <div class="card">
+              <div class="card-title">Hiển thị & Hỗ trợ AI</div>
+              <div class="row-toggle">
+                <span>Đánh dấu đáp án (✓)</span>
+                <label class="switch"><input type="checkbox" id="chk-ans" /><span class="slider"></span></label>
+              </div>
+              <div class="row-toggle">
+                <span>AI tự động giải câu thiếu</span>
+                <label class="switch"><input type="checkbox" id="chk-ai" /><span class="slider"></span></label>
+              </div>
+              <div class="row-toggle">
+                <span>AI đọc ảnh câu hỏi (Vision)</span>
+                <label class="switch"><input type="checkbox" id="chk-vision" /><span class="slider"></span></label>
+              </div>
+              <div class="row-toggle">
+                <span>Thông báo (Notifications)</span>
+                <label class="switch"><input type="checkbox" id="chk-notif" /><span class="slider"></span></label>
+              </div>
+              <div class="row-toggle">
+                <span>Ghost Mini Bar (góc dưới)</span>
+                <label class="switch"><input type="checkbox" id="chk-ghost" /><span class="slider"></span></label>
+              </div>
             </div>
 
-            <div class="meta">
-                <div class="title">Wayground Helper</div>
-                <div class="credit">
-                    Project Edit by quangkhoi • v${VERSION}
+            <div class="grid-2">
+              <button class="btn btn-primary" id="btn-solve-now">⚡ Giải AI (Alt+A)</button>
+              <button class="btn" id="btn-explain-now">💡 Giải thích AI</button>
+            </div>
+            <div id="explain-box"></div>
+          </div>
+
+          <!-- TAB ĐÁP ÁN -->
+          <div class="tab-pane" id="pane-answers">
+            <input type="text" id="ans-search" placeholder="🔍 Tìm kiếm câu hỏi hoặc đáp án..." />
+            <div id="ans-list"></div>
+          </div>
+
+          <!-- TAB AI (5 FREE) -->
+          <div class="tab-pane" id="pane-ai">
+            <div class="card">
+              <div class="card-title">Hồ sơ AI</div>
+              <div class="flex-row">
+                <select id="api-profile-select" style="flex:1"></select>
+                <button class="btn btn-primary btn-sm" id="btn-add-profile" title="Thêm hồ sơ mới">+ Thêm</button>
+                <button class="btn btn-sm" id="btn-del-profile" title="Xoá hồ sơ hiện tại">🗑</button>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <div class="field-head"><span>Tên AI (tự đặt)</span></div>
+                  <input type="text" id="api-name" placeholder="Để trống nếu muốn..." />
                 </div>
+                <div class="field">
+                  <div class="field-head">
+                    <span>Nhà cung cấp</span>
+                    <a id="api-key-guide" class="guide-link" target="_blank" rel="noopener">Lấy Key ↗</a>
+                  </div>
+                  <select id="api-provider"></select>
+                </div>
+              </div>
             </div>
 
-            <div class="head-tools">
-                <span class="dot" id="main-ai-indicator"></span>
-
-                <button class="icon" id="pin"
-                        title="Ghim giao diện">📌</button>
-
-                <button class="icon" id="close"
-                        title="Ẩn giao diện">✕</button>
+            <div class="card">
+              <div class="card-title">
+                <span>Model & API Key</span>
+                <label class="flex-row" style="font-size:10.5px;text-transform:none;font-weight:500;cursor:pointer;">
+                  <input type="checkbox" id="chk-fallback" /> Tự đổi khi 429
+                </label>
+              </div>
+              <div class="flex-row">
+                <select id="api-model-select" style="flex:1"></select>
+                <button class="btn btn-sm" id="btn-fetch-models">🔄 Model</button>
+              </div>
+              <input type="text" id="api-model-custom" placeholder="Hoặc nhập tên model tuỳ chỉnh..." />
+              <div class="field">
+                <div class="field-head">
+                  <span>API Key (cách nhau bởi phẩy hoặc xuống dòng)</span>
+                  <button class="btn btn-sm" id="btn-toggle-keys" style="padding:2px 6px;">👁</button>
+                </div>
+                <textarea id="api-keys" class="masked" placeholder="Dán 1 hoặc nhiều API Key..."></textarea>
+              </div>
             </div>
-        </header>
 
-        <nav class="tabs">
-            <button class="tab active" data-tab="main">Chính</button>
-            <button class="tab" data-tab="history">Lịch sử</button>
-            <button class="tab" data-tab="ai">AI (5 Free)</button>
-            <button class="tab" data-tab="settings">Cài đặt</button>
-        </nav>
+            <div class="grid-2">
+              <button class="btn btn-primary" id="btn-save-profile">💾 Lưu hồ sơ</button>
+              <button class="btn" id="btn-test-api">🔌 Test API</button>
+            </div>
+            <div id="api-status-banner">Sẵn sàng kiểm tra API</div>
+          </div>
 
-        <main class="body" id="body">
-
-            <section class="page active" id="page-main">
-                <div class="card">
-                    <div class="section-title">Hỗ trợ ôn tập</div>
-
-                    ${toggle('notifications', 'Thông báo')}
-
-                    <label class="field">
-                        Nội dung cần giải thích
-
-                        <textarea id="question"
-                            maxlength="12000"
-                            placeholder="Nhập câu hỏi hoặc kiến thức cần ôn tập..."></textarea>
-                    </label>
-
-                    <div class="grid2">
-                        <button class="btn primary" id="explain">
-                            Giải thích AI
-                        </button>
-
-                        <button class="btn" id="clear-question">
-                            Xóa nội dung
-                        </button>
-                    </div>
-
-                    <div id="study-result" hidden></div>
+          <!-- TAB CÀI ĐẶT -->
+          <div class="tab-pane" id="pane-settings">
+            <div class="card">
+              <div class="card-title">Giao diện & Màu sắc</div>
+              <div class="grid-3">
+                <div class="field">
+                  <div class="field-head"><span>Chủ đạo</span></div>
+                  <input type="color" id="inp-accent-color" />
                 </div>
-
-                <div class="card">
-                    <div class="section-title">Thông tin</div>
-
-                    <div class="between">
-                        <span>AI hiện tại</span>
-                        <strong id="current-provider"></strong>
-                    </div>
-
-                    <div class="between">
-                        <span>Đã lưu</span>
-                        <strong id="history-count"></strong>
-                    </div>
-
-                    <div class="between">
-                        <span>Giao diện</span>
-                        <strong id="current-theme"></strong>
-                    </div>
+                <div class="field">
+                  <div class="field-head"><span>Nền UI</span></div>
+                  <input type="color" id="inp-bg-color" />
                 </div>
-            </section>
-
-            <section class="page" id="page-history">
-                <input id="search" type="text"
-                       placeholder="Tìm kiếm lịch sử...">
-
-                <div id="history-list"></div>
-
-                <div class="grid2">
-                    <button class="btn" id="export-history">
-                        Xuất JSON
-                    </button>
-
-                    <button class="btn danger" id="clear-history">
-                        Xóa lịch sử
-                    </button>
+                <div class="field">
+                  <div class="field-head"><span>Dấu ✓</span></div>
+                  <input type="color" id="inp-ans-color" />
                 </div>
-            </section>
-
-            <section class="page" id="page-ai">
-
-                <div class="card">
-
-                    <div class="between">
-                        <span class="section-title">Hồ sơ AI</span>
-
-                        <div class="row">
-                            <span id="dirty" class="muted" hidden>
-                                Chưa lưu
-                            </span>
-
-                            <button class="icon" id="add-profile"
-                                    title="Thêm hồ sơ">＋</button>
-
-                            <button class="icon danger" id="delete-profile"
-                                    title="Xóa hồ sơ">🗑</button>
-                        </div>
-                    </div>
-
-                    <select id="profiles" aria-label="Hồ sơ AI"></select>
-
-                    <div class="grid2">
-                        <label class="field">
-                            Tên AI
-                            <input id="profile-name" type="text"
-                                   placeholder="Tự đặt tên..."
-                                   maxlength="40">
-                        </label>
-
-                        <label class="field">
-                            Nhà cung cấp
-                            <select id="provider"></select>
-                        </label>
-                    </div>
-
+              </div>
+              <div class="field">
+                <div class="field-head"><span>Logo URL (rơi về QK nếu lỗi)</span></div>
+                <div class="flex-row">
+                  <input type="text" id="inp-logo-url" placeholder="https://..." />
+                  <button class="btn btn-sm" id="btn-apply-logo">Lưu</button>
                 </div>
+              </div>
+            </div>
 
-                <div class="card">
+            <div class="card">
+              <div class="card-title">Hệ thống & An toàn</div>
+              <div class="row-toggle">
+                <span>Anti-Cheat (ẩn chuyển tab/blur)</span>
+                <label class="switch"><input type="checkbox" id="chk-anticheat" /><span class="slider"></span></label>
+              </div>
+            </div>
 
-                    <div class="between">
-                        <span class="section-title">Model AI</span>
-
-                        <button class="icon" id="fetch-models"
-                                title="Tải model">↻</button>
-                    </div>
-
-                    <select id="model" aria-label="Model"></select>
-
-                    <input id="custom-model"
-                           type="text"
-                           placeholder="Nhập model tùy chỉnh..."
-                           hidden>
-
-                    <div class="between">
-                        <span class="section-title">API Key</span>
-
-                        <a id="key-guide" class="link"
-                           target="_blank"
-                           rel="noopener noreferrer">
-                            Lấy Key ↗
-                        </a>
-                    </div>
-
-                    <div class="key-wrap">
-                        <input id="keys"
-                               type="password"
-                               autocomplete="new-password"
-                               spellcheck="false"
-                               placeholder="Nhập API Key...">
-
-                        <button class="icon" id="show-keys"
-                                title="Ẩn hoặc hiện API Key">👁</button>
-                    </div>
-
-                    <div class="between muted">
-                        <span id="key-count">0 Key</span>
-                        <span>Phân cách bằng dấu phẩy</span>
-                    </div>
-
-                    <details>
-                        <summary>Cài đặt nâng cao</summary>
-
-                        <label class="field">
-                            Chọn Key sử dụng
-                            <select id="key-index"></select>
-                        </label>
-
-                        <div class="muted" style="margin:8px 0">
-                            Không tự động gửi Key sang nhà cung cấp khác.
-                        </div>
-
-                        <div class="grid2">
-                            <button class="btn danger" id="clear-keys">
-                                Xóa Key
-                            </button>
-
-                            <button class="btn" id="default-model">
-                                Model mặc định
-                            </button>
-                        </div>
-                    </details>
-                </div>
-
-                <div class="footer">
-                    <div id="status" role="status">
-                        Chưa kiểm tra kết nối
-                    </div>
-
-                    <div class="grid2">
-                        <button class="btn primary" id="save-profile">
-                            Lưu hồ sơ
-                        </button>
-
-                        <button class="btn" id="test-api">
-                            Test API
-                        </button>
-                    </div>
-                </div>
-            </section>
-
-            <section class="page" id="page-settings">
-
-                <div class="card">
-
-                    <div class="section-title">Phong cách giao diện</div>
-
-                    <div class="grid2">
-
-                        <button class="theme-item" id="classic-theme">
-                            <span class="preview classic">
-                                <span></span>
-                                <span></span>
-                                <span></span>
-                            </span>
-
-                            Classic
-                        </button>
-
-                        <button class="theme-item" id="glass-theme">
-                            <span class="preview liquid">
-                                <span></span>
-                                <span></span>
-                                <span></span>
-                            </span>
-
-                            Liquid Glass
-                        </button>
-                    </div>
-
-                    <div id="glass-settings" hidden>
-                        <label class="field">
-                            <span class="between">
-                                <span>Độ đậm nền kính</span>
-                                <span id="opacity-value"></span>
-                            </span>
-
-                            <input id="opacity" type="range"
-                                   min="25" max="100">
-                        </label>
-
-                        <label class="field">
-                            <span class="between">
-                                <span>Độ mờ kính</span>
-                                <span id="blur-value"></span>
-                            </span>
-
-                            <input id="blur" type="range"
-                                   min="0" max="48">
-                        </label>
-
-                        ${toggle('reflection', 'Phản chiếu ánh sáng')}
-                    </div>
-
-                    ${toggle('animation', 'Hiệu ứng chuyển động')}
-
-                </div>
-
-                <div class="card">
-                    <div class="section-title">Màu sắc & Logo</div>
-
-                    <div class="grid3">
-                        <label class="field">
-                            Chủ đạo
-                            <input type="color" id="accent">
-                        </label>
-
-                        <label class="field">
-                            Nền UI
-                            <input type="color" id="background">
-                        </label>
-
-                        <label class="field">
-                            Điểm nhấn
-                            <input type="color" id="highlight">
-                        </label>
-                    </div>
-
-                    <label class="field">
-                        Logo URL
-
-                        <span class="row">
-                            <input id="logo-url" type="text"
-                                   placeholder="https://...">
-
-                            <button id="save-logo" class="btn">
-                                Lưu
-                            </button>
-                        </span>
-                    </label>
-
-                    <button class="btn" id="reset-theme">
-                        Khôi phục giao diện mặc định
-                    </button>
-                </div>
-
-                <div class="card">
-                    <div class="section-title">Dữ liệu</div>
-
-                    <div class="grid2">
-                        <button class="btn" id="backup">
-                            Sao lưu
-                        </button>
-
-                        <button class="btn" id="restore">
-                            Khôi phục
-                        </button>
-                    </div>
-
-                    <input type="file" id="restore-file"
-                           accept=".json" hidden>
-
-                    <div class="muted">
-                        Bản sao lưu giao diện không chứa API Key.
-                    </div>
-                </div>
-
-                <div class="card">
-                    <div class="section-title">Phím tắt</div>
-
-                    <div class="between">
-                        <span>macOS</span>
-                        <strong>Option</strong>
-                    </div>
-
-                    <div class="between">
-                        <span>Windows / Linux</span>
-                        <strong>Ctrl</strong>
-                    </div>
-
-                    <div class="between">
-                        <span>Điện thoại</span>
-                        <strong>Chạm 3 ngón</strong>
-                    </div>
-
-                    <div class="muted">
-                        Project Edit by quangkhoi • v${VERSION}
-                    </div>
-                </div>
-
-            </section>
-        </main>
-    </section>
-
-    <div id="toast" hidden></div>
+            <div class="card">
+              <div class="card-title">Xuất câu hỏi & Sao lưu</div>
+              <div class="grid-3">
+                <button class="btn btn-sm" id="btn-exp-json">.JSON</button>
+                <button class="btn btn-sm" id="btn-exp-txt">.TXT</button>
+                <button class="btn btn-sm" id="btn-exp-csv">.CSV</button>
+              </div>
+              <div class="grid-2">
+                <button class="btn btn-sm" id="btn-backup-cfg">📤 Sao lưu Config</button>
+                <button class="btn btn-sm" id="btn-restore-cfg">📥 Khôi phục Config</button>
+                <input type="file" id="inp-restore-file" accept=".json" style="display:none" />
+              </div>
+              <div style="font-size:10.5px;color:#94a3b8;line-height:1.4">
+                Phím tắt: <b>Option</b> (Mac) / <b>Ctrl</b> (Win) hoặc chạm 3 ngón để Ẩn/Hiện • <b>1–4</b> chọn đáp án • <b>Alt+A</b> giải lại AI.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     `;
 
-    const panel = $('panel');
+    state.toastWrap = shadow.querySelector('#toast-wrap');
+    state.ghostBar = shadow.querySelector('#qk-ghost-bar');
 
-    // =====================================================
-    // NOTIFICATIONS
-    // =====================================================
+    applyThemeVariables();
+    loadLogoImage();
+    setupPanelPositionAndDrag();
+    setupTabs();
+    setupToggleControls();
+    setupAiTabControls();
+    setupSettingsControls();
+    setupShortcuts();
+    renderAnswersMenu();
+    setAiIndicatorColor(state.aiStatus, state.aiStatusMsg);
+  }
 
-    let toastTimer;
+  function loadLogoImage() {
+    const img = state.shadow?.querySelector('#logo-img');
+    const fb = state.shadow?.querySelector('#logo-fallback');
+    if (!img || !fb) return;
+    img.onerror = () => {
+      img.style.display = 'none';
+      fb.style.display = 'inline';
+    };
+    img.onload = () => {
+      img.style.display = 'block';
+      fb.style.display = 'none';
+    };
+    img.src = state.logoUrl || DEFAULT_LOGO_URL;
+  }
 
-    function notify(message) {
-        if (!settings.notifications) return;
+  function clampPosition(x, y) {
+    const panel = state.shadow?.querySelector('#panel');
+    const w = panel ? panel.offsetWidth || 48 : 48;
+    const h = panel ? panel.offsetHeight || 48 : 48;
+    const maxX = Math.max(8, win.innerWidth - w - 8);
+    const maxY = Math.max(8, win.innerHeight - h - 8);
+    return {
+      x: Math.min(Math.max(8, x), maxX),
+      y: Math.min(Math.max(8, y), maxY),
+    };
+  }
 
-        const toast = $('toast');
+  function applyPanelPosition() {
+    const panel = state.shadow?.querySelector('#panel');
+    if (!panel) return;
+    const pos = clampPosition(state.uiPos.x, state.uiPos.y);
+    state.uiPos = pos;
+    panel.style.left = pos.x + 'px';
+    panel.style.top = pos.y + 'px';
+  }
 
-        toast.textContent = message;
-        toast.hidden = false;
+  function setExpanded(flag) {
+    const panel = state.shadow?.querySelector('#panel');
+    if (!panel) return;
+    state.expanded = flag;
+    panel.classList.toggle('expanded', flag);
+    requestAnimationFrame(applyPanelPosition);
+  }
 
-        clearTimeout(toastTimer);
+  function setupPanelPositionAndDrag() {
+    const panel = state.shadow.querySelector('#panel');
+    const header = state.shadow.querySelector('#panel-header');
+    const btnPin = state.shadow.querySelector('#btn-pin');
+    const btnClose = state.shadow.querySelector('#btn-close');
 
-        toastTimer = setTimeout(() => {
-            toast.hidden = true;
-        }, 2600);
-    }
+    applyPanelPosition();
 
-    function status(type, message) {
-        $('status').dataset.state = type;
-        $('status').textContent = message;
-
-        $('main-ai-indicator').dataset.state = type;
-        $('main-ai-indicator').title = message;
-    }
-
-    // =====================================================
-    // LIQUID GLASS ENGINE
-    // =====================================================
-
-    function applyTheme() {
-        const css = host.style;
-
-        css.setProperty('--accent', settings.accent);
-        css.setProperty('--bg', settings.background);
-        css.setProperty('--highlight', settings.highlight);
-
-        css.setProperty(
-            '--glass-percent',
-            `${settings.opacity}%`
-        );
-
-        css.setProperty('--blur', `${settings.blur}px`);
-
-        const glass = settings.theme === 'glass';
-
-        panel.classList.toggle('glass', glass);
-
-        panel.classList.toggle(
-            'reflection',
-            glass && settings.reflection
-        );
-
-        panel.classList.toggle(
-            'motion',
-            settings.animation
-        );
-
-        $('classic-theme').classList.toggle(
-            'active',
-            !glass
-        );
-
-        $('glass-theme').classList.toggle(
-            'active',
-            glass
-        );
-
-        $('classic-theme').setAttribute(
-            'aria-pressed',
-            String(!glass)
-        );
-
-        $('glass-theme').setAttribute(
-            'aria-pressed',
-            String(glass)
-        );
-
-        $('glass-settings').hidden = !glass;
-
-        $('opacity-value').textContent =
-            `${settings.opacity}%`;
-
-        $('blur-value').textContent =
-            `${settings.blur}px`;
-
-        $('current-theme').textContent =
-            glass ? 'Liquid Glass' : 'Classic';
-
-        $('pin').classList.toggle(
-            'selected',
-            settings.pinned
-        );
-    }
-
-    function syncSettings() {
-        for (const key of [
-            'accent',
-            'background',
-            'highlight',
-            'opacity',
-            'blur'
-        ]) {
-            $(key).value = settings[key];
-        }
-
-        for (const key of [
-            'reflection',
-            'animation',
-            'notifications'
-        ]) {
-            $(key).checked = settings[key];
-        }
-
-        $('logo-url').value = settings.logo;
-
-        applyTheme();
-    }
-
-    function loadLogo() {
-        const image = $('logo');
-        const fallback = $('fallback');
-
-        image.onload = () => {
-            image.hidden = false;
-            fallback.hidden = true;
-        };
-
-        image.onerror = () => {
-            image.hidden = true;
-            fallback.hidden = false;
-        };
-
-        image.src = settings.logo;
-    }
-
-    let reflectionFrame = 0;
-    let pointerX = 0;
-    let pointerY = 0;
-
-    panel.addEventListener('pointermove', event => {
-        if (
-            settings.theme !== 'glass' ||
-            !settings.reflection ||
-            !settings.animation ||
-            state.dragging ||
-            event.pointerType !== 'mouse'
-        ) return;
-
-        pointerX = event.clientX;
-        pointerY = event.clientY;
-
-        if (reflectionFrame) return;
-
-        reflectionFrame = requestAnimationFrame(() => {
-            reflectionFrame = 0;
-
-            const rect = panel.getBoundingClientRect();
-
-            host.style.setProperty(
-                '--mx',
-                `${pointerX - rect.left}px`
-            );
-
-            host.style.setProperty(
-                '--my',
-                `${pointerY - rect.top}px`
-            );
-        });
+    panel.addEventListener('mouseenter', () => {
+      if (!state.isDragging) setExpanded(true);
+    });
+    panel.addEventListener('mouseleave', () => {
+      if (!state.pinned && !state.isDragging) setExpanded(false);
     });
 
-    panel.addEventListener('pointerleave', () => {
-        host.style.setProperty('--mx', '50%');
-        host.style.setProperty('--my', '0%');
+    btnPin.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.pinned = !state.pinned;
+      btnPin.classList.toggle('active', state.pinned);
+      setExpanded(state.pinned || true);
     });
 
-    for (const theme of ['classic', 'glass']) {
-        $(`${theme}-theme`).onclick = () => {
-            settings.theme = theme;
+    btnClose.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.hidden = true;
+      panel.classList.add('hidden-ui');
+      showToast('Đã ẩn UI (bấm Option / Ctrl để mở lại)', 'info');
+    });
 
-            applyTheme();
-            saveSettings();
+    let startX = 0, startY = 0, origX = 0, origY = 0, moved = false;
 
-            notify(
-                theme === 'glass'
-                    ? 'Đã bật Liquid Glass.'
-                    : 'Đã bật Classic.'
-            );
-        };
-    }
-
-    for (const key of [
-        'accent',
-        'background',
-        'highlight',
-        'opacity',
-        'blur'
-    ]) {
-        $(key).addEventListener('input', event => {
-            settings[key] = ['opacity', 'blur'].includes(key)
-                ? Number(event.target.value)
-                : event.target.value;
-
-            applyTheme();
-        });
-
-        $(key).addEventListener('change', saveSettings);
-    }
-
-    for (const key of [
-        'reflection',
-        'animation',
-        'notifications'
-    ]) {
-        $(key).addEventListener('change', event => {
-            settings[key] = event.target.checked;
-
-            applyTheme();
-            saveSettings();
-
-            if (
-                key === 'notifications' &&
-                !settings.notifications
-            ) {
-                $('toast').hidden = true;
-            }
-        });
-    }
-
-    $('save-logo').onclick = () => {
-        const value = $('logo-url').value.trim();
-
-        if (value && !/^https:\/\//i.test(value)) {
-            notify('Logo cần sử dụng URL HTTPS.');
-            return;
-        }
-
-        settings.logo = value || DEFAULT_LOGO;
-
-        saveSettings();
-        loadLogo();
-
-        notify('Đã cập nhật logo.');
+    const onMove = (ev) => {
+      if (!state.isDragging) return;
+      const pt = ev.touches ? ev.touches[0] : ev;
+      const dx = pt.clientX - startX;
+      const dy = pt.clientY - startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+      const clamped = clampPosition(origX + dx, origY + dy);
+      state.uiPos = clamped;
+      panel.style.left = clamped.x + 'px';
+      panel.style.top = clamped.y + 'px';
     };
 
-    $('reset-theme').onclick = () => {
-        settings = {
-            ...structuredClone(DEFAULTS),
-            notifications: settings.notifications,
-            position: settings.position,
-            pinned: settings.pinned
-        };
-
-        syncSettings();
-        loadLogo();
-        saveSettings();
-
-        notify('Đã khôi phục giao diện.');
+    const onUp = () => {
+      if (!state.isDragging) return;
+      state.isDragging = false;
+      GM_setValue('uiPos', state.uiPos);
+      if (moved) {
+        state.suppressNextClick = true;
+        setTimeout(() => (state.suppressNextClick = false), 80);
+      } else if (!state.expanded) {
+        setExpanded(true);
+      }
+      win.removeEventListener('mousemove', onMove);
+      win.removeEventListener('mouseup', onUp);
+      win.removeEventListener('touchmove', onMove);
+      win.removeEventListener('touchend', onUp);
     };
 
-    // =====================================================
-    // DRAG, COLLAPSE & PIN
-    // =====================================================
-
-    function positionPanel() {
-        const width = panel.offsetWidth || 48;
-        const height = panel.offsetHeight || 48;
-
-        const x = clamp(
-            settings.position.x,
-            6,
-            Math.max(6, innerWidth - width - 6)
-        );
-
-        const y = clamp(
-            settings.position.y,
-            6,
-            Math.max(6, innerHeight - height - 6)
-        );
-
-        panel.style.left = `${x}px`;
-        panel.style.top = `${y}px`;
-    }
-
-    function hideKeys() {
-        $('keys').type = 'password';
-        $('show-keys').textContent = '👁';
-    }
-
-    function expand(value) {
-        state.expanded = value;
-
-        panel.classList.toggle('expanded', value);
-
-        if (!value) hideKeys();
-
-        positionPanel();
-    }
-
-    let collapseTimer;
-
-    panel.addEventListener('pointerenter', event => {
-        clearTimeout(collapseTimer);
-
-        if (
-            event.pointerType === 'mouse' &&
-            !state.dragging
-        ) {
-            expand(true);
-        }
-    });
-
-    panel.addEventListener('pointerleave', event => {
-        if (event.pointerType !== 'mouse') return;
-
-        clearTimeout(collapseTimer);
-
-        collapseTimer = setTimeout(() => {
-            if (
-                !settings.pinned &&
-                !state.dragging &&
-                !root.activeElement?.matches(
-                    'input,textarea,select'
-                )
-            ) {
-                expand(false);
-            }
-        }, 220);
-    });
-
-    let drag = null;
-
-    $('header').addEventListener('pointerdown', event => {
-        if (
-            event.target.closest('button') ||
-            event.button !== 0
-        ) return;
-
-        const rect = panel.getBoundingClientRect();
-
-        drag = {
-            id: event.pointerId,
-            x: event.clientX,
-            y: event.clientY,
-            left: rect.left,
-            top: rect.top,
-            moved: false
-        };
-
-        state.dragging = true;
-
-        $('header').setPointerCapture(event.pointerId);
-    });
-
-    $('header').addEventListener('pointermove', event => {
-        if (!drag || event.pointerId !== drag.id) return;
-
-        const dx = event.clientX - drag.x;
-        const dy = event.clientY - drag.y;
-
-        if (Math.hypot(dx, dy) < 4 && !drag.moved) {
-            return;
-        }
-
-        drag.moved = true;
-
-        settings.position = {
-            x: clamp(
-                drag.left + dx,
-                6,
-                Math.max(6, innerWidth - panel.offsetWidth - 6)
-            ),
-
-            y: clamp(
-                drag.top + dy,
-                6,
-                Math.max(6, innerHeight - panel.offsetHeight - 6)
-            )
-        };
-
-        positionPanel();
-    });
-
-    function finishDrag(event) {
-        if (!drag || event.pointerId !== drag.id) return;
-
-        const wasMoved = drag.moved;
-
-        drag = null;
-        state.dragging = false;
-
-        if (wasMoved) {
-            saveSettings();
-        } else if (
-            event.pointerType === 'touch' &&
-            event.type === 'pointerup'
-        ) {
-            expand(!state.expanded);
-        }
-    }
-
-    $('header').addEventListener('pointerup', finishDrag);
-    $('header').addEventListener('pointercancel', finishDrag);
-    $('header').addEventListener('lostpointercapture', finishDrag);
-
-    $('pin').onclick = () => {
-        settings.pinned = !settings.pinned;
-
-        applyTheme();
-        saveSettings();
-
-        if (settings.pinned) expand(true);
+    const onDown = (ev) => {
+      if (ev.target.closest('button')) return;
+      const pt = ev.touches ? ev.touches[0] : ev;
+      state.isDragging = true;
+      moved = false;
+      startX = pt.clientX;
+      startY = pt.clientY;
+      origX = state.uiPos.x;
+      origY = state.uiPos.y;
+      win.addEventListener('mousemove', onMove);
+      win.addEventListener('mouseup', onUp);
+      win.addEventListener('touchmove', onMove, { passive: false });
+      win.addEventListener('touchend', onUp);
     };
 
-    function toggleUI() {
-        state.hidden = !state.hidden;
+    header.addEventListener('mousedown', onDown);
+    header.addEventListener('touchstart', onDown, { passive: true });
+    win.addEventListener('resize', applyPanelPosition);
+  }
 
-        panel.hidden = state.hidden;
+  function setupTabs() {
+    const btns = state.shadow.querySelectorAll('.tab-btn');
+    const panes = state.shadow.querySelectorAll('.tab-pane');
+    btns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const t = btn.getAttribute('data-tab');
+        state.activeTab = t;
+        btns.forEach((b) => b.classList.toggle('active', b === btn));
+        panes.forEach((p) => p.classList.toggle('active', p.id === 'pane-' + t));
+      });
+    });
+  }
 
-        hideKeys();
+  function setupToggleControls() {
+    const bindToggle = (id, key, cb) => {
+      const el = state.shadow.querySelector('#' + id);
+      if (!el) return;
+      el.checked = Boolean(state[key]);
+      el.addEventListener('change', () => {
+        state[key] = el.checked;
+        GM_setValue(key, el.checked);
+        if (cb) cb(el.checked);
+      });
+    };
 
-        if (!state.hidden) {
-            expand(settings.pinned);
-            positionPanel();
-        }
+    bindToggle('chk-ans', 'ansEnabled', () => toggleAllInjectedAnswers());
+    bindToggle('chk-ai', 'aiEnabled', (v) => {
+      if (v) solveCurrentQuestionWithAi(false);
+    });
+    bindToggle('chk-vision', 'visionEnabled');
+    bindToggle('chk-notif', 'notificationsEnabled');
+    bindToggle('chk-ghost', 'ghostModeEnabled', () => highlightCorrectAnswers());
+
+    state.shadow.querySelector('#btn-solve-now')?.addEventListener('click', () => solveCurrentQuestionWithAi(true));
+    state.shadow.querySelector('#btn-explain-now')?.addEventListener('click', () => explainCurrentQuestionWithAi());
+    state.shadow.querySelector('#ans-search')?.addEventListener('input', () => renderAnswersMenu());
+  }
+
+  function renderAnswersMenu() {
+    const btn = state.shadow?.querySelector('#tab-ans-btn');
+    const listEl = state.shadow?.querySelector('#ans-list');
+    if (btn) btn.textContent = `Đáp án ${state.questionsMap.size}`;
+    if (!listEl) return;
+
+    const qFilter = normText(state.shadow?.querySelector('#ans-search')?.value || '');
+    const items = Array.from(state.questionsMap.values()).filter((q) => {
+      if (!qFilter) return true;
+      return normText(q.text).includes(qFilter) || q.answers.some((a) => normText(a).includes(qFilter));
+    });
+
+    listEl.innerHTML = '';
+    if (items.length === 0) {
+      listEl.innerHTML = '<div style="font-size:12px;color:#94a3b8;text-align:center;padding:16px">Chưa có dữ liệu câu hỏi</div>';
+      return;
     }
 
-    $('close').onclick = toggleUI;
+    items.forEach((q, idx) => {
+      const div = document.createElement('div');
+      div.className = 'ans-item';
+      const qDiv = document.createElement('div');
+      qDiv.className = 'ans-q';
+      qDiv.textContent = `${idx + 1}. ${q.text || '(Câu hỏi hình ảnh)'}`;
+      div.appendChild(qDiv);
 
-    window.addEventListener('resize', positionPanel);
+      if (q.answers && q.answers.length) {
+        q.answers.forEach((a) => {
+          const pill = document.createElement('span');
+          pill.className = 'ans-pill';
+          pill.textContent = a;
+          pill.title = 'Click để copy';
+          pill.addEventListener('click', () => {
+            navigator.clipboard?.writeText(a).catch(() => {});
+            showToast('Đã copy đáp án!', 'ok');
+          });
+          div.appendChild(pill);
+        });
+      } else {
+        const empty = document.createElement('span');
+        empty.style.cssText = 'font-size:11px;color:#94a3b8;';
+        empty.textContent = 'Chưa có đáp án';
+        div.appendChild(empty);
+      }
+      listEl.appendChild(div);
+    });
+  }
 
-    new ResizeObserver(positionPanel).observe(panel);
+  // -------------------- AI TAB CONTROLS --------------------
+  function renderModelSelect(provider, currentModel) {
+    const sel = state.shadow.querySelector('#api-model-select');
+    const custom = state.shadow.querySelector('#api-model-custom');
+    const cfg = PROVIDER_CONFIG[provider] || PROVIDER_CONFIG.groq;
+    const fetched = state.fetchedModelsMap[provider] || [];
+    const defaults = [cfg.defaultModel];
+    const models = Array.from(new Set([...defaults, ...fetched, currentModel].filter(Boolean)));
 
-    document.addEventListener('pointerdown', event => {
-        if (
-            event.pointerType === 'touch' &&
-            !event.composedPath().includes(host) &&
-            !settings.pinned &&
-            !state.dragging
-        ) {
-            expand(false);
-        }
+    sel.innerHTML = '';
+    models.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      sel.appendChild(opt);
+    });
+    sel.value = currentModel || cfg.defaultModel;
+    custom.value = currentModel || cfg.defaultModel;
+  }
+
+  function renderAiProfileFields() {
+    const sel = state.shadow.querySelector('#api-profile-select');
+    const provSel = state.shadow.querySelector('#api-provider');
+    const nameInp = state.shadow.querySelector('#api-name');
+    const keysInp = state.shadow.querySelector('#api-keys');
+    const guide = state.shadow.querySelector('#api-key-guide');
+    const fbChk = state.shadow.querySelector('#chk-fallback');
+
+    sel.innerHTML = '';
+    state.apiProfiles.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      const pLabel = PROVIDER_CONFIG[p.provider]?.label.split(' ')[0] || p.provider;
+      opt.textContent = p.name ? `${p.name} — ${pLabel}` : `(Chưa đặt tên) — ${pLabel}`;
+      sel.appendChild(opt);
+    });
+    sel.value = state.activeApiId;
+
+    if (provSel.options.length === 0) {
+      Object.entries(PROVIDER_CONFIG).forEach(([k, cfg]) => {
+        const o = document.createElement('option');
+        o.value = k;
+        o.textContent = cfg.label;
+        provSel.appendChild(o);
+      });
+    }
+
+    const prof = getActiveProfile();
+    const cfg = PROVIDER_CONFIG[prof.provider] || PROVIDER_CONFIG.groq;
+    nameInp.value = prof.name || '';
+    provSel.value = prof.provider;
+    keysInp.value = prof.keys || '';
+    guide.href = cfg.keyGuideUrl;
+    guide.textContent = cfg.keyGuideText;
+    fbChk.checked = state.autoFallbackApi;
+    renderModelSelect(prof.provider, prof.model || cfg.defaultModel);
+  }
+
+  function setupAiTabControls() {
+    const sel = state.shadow.querySelector('#api-profile-select');
+    const provSel = state.shadow.querySelector('#api-provider');
+    const modelSel = state.shadow.querySelector('#api-model-select');
+    const modelCustom = state.shadow.querySelector('#api-model-custom');
+    const keysInp = state.shadow.querySelector('#api-keys');
+    const guide = state.shadow.querySelector('#api-key-guide');
+
+    renderAiProfileFields();
+
+    sel.addEventListener('change', () => {
+      state.activeApiId = sel.value;
+      GM_setValue('activeApiId', state.activeApiId);
+      renderAiProfileFields();
+    });
+
+    provSel.addEventListener('change', () => {
+      const cfg = PROVIDER_CONFIG[provSel.value] || PROVIDER_CONFIG.groq;
+      guide.href = cfg.keyGuideUrl;
+      guide.textContent = cfg.keyGuideText;
+      renderModelSelect(provSel.value, cfg.defaultModel);
+    });
+
+    modelSel.addEventListener('change', () => {
+      modelCustom.value = modelSel.value;
+    });
+
+    state.shadow.querySelector('#btn-toggle-keys').addEventListener('click', () => {
+      state.keysVisible = !state.keysVisible;
+      keysInp.classList.toggle('masked', !state.keysVisible);
+    });
+
+    state.shadow.querySelector('#chk-fallback').addEventListener('change', (e) => {
+      state.autoFallbackApi = e.target.checked;
+      GM_setValue('autoFallbackApi', state.autoFallbackApi);
+    });
+
+    state.shadow.querySelector('#btn-add-profile').addEventListener('click', () => {
+      const p = createDefaultProfile('groq');
+      state.apiProfiles.push(p);
+      state.activeApiId = p.id;
+      GM_setValue('apiProfiles', state.apiProfiles);
+      GM_setValue('activeApiId', state.activeApiId);
+      renderAiProfileFields();
+    });
+
+    state.shadow.querySelector('#btn-del-profile').addEventListener('click', () => {
+      if (state.apiProfiles.length <= 1) {
+        showToast('Cần giữ lại ít nhất 1 hồ sơ AI', 'warn');
+        return;
+      }
+      state.apiProfiles = state.apiProfiles.filter((p) => p.id !== state.activeApiId);
+      state.activeApiId = state.apiProfiles[0].id;
+      GM_setValue('apiProfiles', state.apiProfiles);
+      GM_setValue('activeApiId', state.activeApiId);
+      renderAiProfileFields();
+      showToast('Đã xoá hồ sơ AI', 'info');
+    });
+
+    state.shadow.querySelector('#btn-fetch-models').addEventListener('click', async () => {
+      const provider = provSel.value;
+      const firstKey = parseKeys(keysInp.value)[0] || '';
+      const banner = state.shadow.querySelector('#api-status-banner');
+      banner.textContent = `⏳ Đang tải danh sách model từ ${provider}...`;
+      try {
+        const list = await fetchProviderModels(provider, firstKey);
+        renderModelSelect(provider, modelCustom.value.trim() || PROVIDER_CONFIG[provider].defaultModel);
+        banner.textContent = `✅ Đã tải ${list.length} model từ ${provider}`;
+      } catch (err) {
+        banner.textContent = `❌ Không tải được model: ${err?.message || err}`;
+      }
+    });
+
+    state.shadow.querySelector('#btn-save-profile').addEventListener('click', () => {
+      const prof = getActiveProfile();
+      prof.name = state.shadow.querySelector('#api-name').value.trim();
+      prof.provider = provSel.value;
+      prof.model = modelCustom.value.trim() || modelSel.value || PROVIDER_CONFIG[prof.provider].defaultModel;
+      prof.keys = keysInp.value.trim();
+      GM_setValue('apiProfiles', state.apiProfiles);
+      GM_setValue('activeApiId', state.activeApiId);
+      renderAiProfileFields();
+      showToast('Đã lưu hồ sơ AI!', 'ok');
+    });
+
+    state.shadow.querySelector('#btn-test-api').addEventListener('click', () => {
+      state.shadow.querySelector('#btn-save-profile').click();
+      testApi();
+    });
+  }
+
+  // -------------------- SETTINGS & SHORTCUTS --------------------
+  function setupSettingsControls() {
+    const accent = state.shadow.querySelector('#inp-accent-color');
+    const bg = state.shadow.querySelector('#inp-bg-color');
+    const ans = state.shadow.querySelector('#inp-ans-color');
+    const logo = state.shadow.querySelector('#inp-logo-url');
+    const anti = state.shadow.querySelector('#chk-anticheat');
+
+    accent.value = state.uiAccentColor;
+    bg.value = state.uiBgColor;
+    ans.value = state.answerColor;
+    logo.value = state.logoUrl;
+    anti.checked = state.antiCheatEnabled;
+
+    accent.addEventListener('input', () => {
+      state.uiAccentColor = accent.value;
+      GM_setValue('uiAccentColor', accent.value);
+      applyThemeVariables();
+    });
+    bg.addEventListener('input', () => {
+      state.uiBgColor = bg.value;
+      GM_setValue('uiBgColor', bg.value);
+      applyThemeVariables();
+    });
+    ans.addEventListener('input', () => {
+      state.answerColor = ans.value;
+      GM_setValue('answerColor', ans.value);
+      applyThemeVariables();
+    });
+
+    state.shadow.querySelector('#btn-apply-logo').addEventListener('click', () => {
+      state.logoUrl = logo.value.trim() || DEFAULT_LOGO_URL;
+      GM_setValue('logoUrl', state.logoUrl);
+      loadLogoImage();
+      showToast('Đã cập nhật logo!', 'ok');
+    });
+
+    anti.addEventListener('change', () => {
+      state.antiCheatEnabled = anti.checked;
+      GM_setValue('antiCheatEnabled', anti.checked);
+      showToast('Tải lại trang để áp dụng Anti-Cheat mới', 'info');
+    });
+
+    state.shadow.querySelector('#btn-exp-json').addEventListener('click', () => exportQuestions('json'));
+    state.shadow.querySelector('#btn-exp-txt').addEventListener('click', () => exportQuestions('txt'));
+    state.shadow.querySelector('#btn-exp-csv').addEventListener('click', () => exportQuestions('csv'));
+    state.shadow.querySelector('#btn-backup-cfg').addEventListener('click', backupConfig);
+
+    const fileInp = state.shadow.querySelector('#inp-restore-file');
+    state.shadow.querySelector('#btn-restore-cfg').addEventListener('click', () => fileInp.click());
+    fileInp.addEventListener('change', () => restoreConfig(fileInp.files?.[0]));
+  }
+
+  function toggleHiddenUi() {
+    const panel = state.shadow?.querySelector('#panel');
+    if (!panel) return;
+    state.hidden = !state.hidden;
+    panel.classList.toggle('hidden-ui', state.hidden);
+  }
+
+  function setupShortcuts() {
+    const isMac = /mac/i.test(navigator.platform || '');
+    let modDownAlone = false;
+    const modKeyName = isMac ? 'Alt' : 'Control';
+
+    win.addEventListener('keydown', (e) => {
+      if (e.key === modKeyName && !e.shiftKey && !e.metaKey && (isMac ? !e.ctrlKey : !e.altKey)) {
+        modDownAlone = true;
+      } else {
+        modDownAlone = false;
+      }
+
+      if (e.altKey && (e.key === 'a' || e.key === 'A' || e.code === 'KeyA')) {
+        e.preventDefault();
+        solveCurrentQuestionWithAi(true);
+        return;
+      }
+
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
+      if (/^[1-4]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const opts = getOptionElements();
+        const idx = Number(e.key) - 1;
+        if (opts[idx]) opts[idx].click();
+      }
+    });
+
+    win.addEventListener('keyup', (e) => {
+      if (e.key === modKeyName && modDownAlone) {
+        toggleHiddenUi();
+      }
+      modDownAlone = false;
+    });
+
+    let touchStartTime = 0, touchStartPts = [];
+    win.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 3) {
+        touchStartTime = Date.now();
+        touchStartPts = Array.from(e.touches).map((t) => ({ x: t.clientX, y: t.clientY }));
+      }
     }, { passive: true });
-
-    // =====================================================
-    // TABS
-    // =====================================================
-
-    root.querySelectorAll('.tab').forEach(button => {
-        button.addEventListener('click', () => {
-            state.currentTab = button.dataset.tab;
-
-            root.querySelectorAll('.tab').forEach(item => {
-                item.classList.toggle('active', item === button);
-            });
-
-            root.querySelectorAll('.page').forEach(page => {
-                page.classList.toggle(
-                    'active',
-                    page.id === `page-${state.currentTab}`
-                );
-            });
-
-            $('body').scrollTop = 0;
-
-            if (state.currentTab !== 'ai') hideKeys();
-
-            if (state.currentTab === 'history') renderHistory();
-
-            requestAnimationFrame(positionPanel);
+    win.addEventListener('touchend', (e) => {
+      if (touchStartTime && Date.now() - touchStartTime <= 500 && e.touches.length === 0) {
+        const changed = Array.from(e.changedTouches);
+        const ok = touchStartPts.every((p, i) => {
+          const c = changed[i];
+          return !c || (Math.abs(c.clientX - p.x) <= 25 && Math.abs(c.clientY - p.y) <= 25);
         });
-    });
-
-    // =====================================================
-    // AI API CLIENT
-    // =====================================================
-
-    function request(method, url, headers, body) {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method,
-                url,
-                headers,
-                anonymous: true,
-                timeout: 30000,
-
-                data: body === undefined
-                    ? undefined
-                    : JSON.stringify(body),
-
-                onload(response) {
-                    let data;
-
-                    try {
-                        data = JSON.parse(response.responseText);
-                    } catch {
-                        data = {};
-                    }
-
-                    if (
-                        response.status < 200 ||
-                        response.status >= 300
-                    ) {
-                        const error =
-                            new Error(`HTTP ${response.status}`);
-
-                        error.status = response.status;
-
-                        reject(error);
-                        return;
-                    }
-
-                    resolve(data);
-                },
-
-                ontimeout() {
-                    reject(new Error('TIMEOUT'));
-                },
-
-                onerror() {
-                    reject(new Error('NETWORK'));
-                }
-            });
-        });
-    }
-
-    function errorMessage(error) {
-        switch (error.status) {
-            case 400:
-                return 'Yêu cầu hoặc tham số model không hợp lệ.';
-
-            case 401:
-            case 403:
-                return 'API Key không hợp lệ hoặc thiếu quyền.';
-
-            case 404:
-                return 'Không tìm thấy model hoặc endpoint.';
-
-            case 429:
-                return 'Đã đạt giới hạn API. Vui lòng thử lại sau.';
-
-            case 500:
-            case 502:
-            case 503:
-                return 'Máy chủ AI đang gặp sự cố.';
-        }
-
-        if (error.message === 'TIMEOUT') {
-            return 'Kết nối quá thời gian.';
-        }
-
-        if (error.message === 'NO_KEY') {
-            return 'Bạn chưa nhập API Key.';
-        }
-
-        if (error.message === 'NO_MODEL') {
-            return 'Bạn chưa chọn model.';
-        }
-
-        if (error.message === 'EMPTY') {
-            return 'Model không trả về nội dung.';
-        }
-
-        return 'Không thể kết nối. Hãy kiểm tra cấu hình.';
-    }
-
-    function getSelectedKey(profile) {
-        const keys = uniqueKeys(profile.keys);
-
-        return keys[Number(profile.keyIndex) || 0] || keys[0];
-    }
-
-    async function askAI(profile, text, test = false) {
-        const provider = profile.provider;
-        const cfg = PROVIDERS[provider];
-        const key = getSelectedKey(profile);
-
-        if (!key) throw new Error('NO_KEY');
-        if (!profile.model) throw new Error('NO_MODEL');
-
-        let result = '';
-
-        if (provider === 'gemini') {
-            const model = encodeURIComponent(profile.model);
-
-            const response = await request(
-                'POST',
-                `${cfg.base}/models/${model}:generateContent`,
-                {
-                    'Content-Type': 'application/json',
-                    'x-goog-api-key': key
-                },
-                {
-                    contents: [{
-                        role: 'user',
-                        parts: [{ text }]
-                    }],
-
-                    generationConfig: {
-                        maxOutputTokens: test ? 256 : 1200
-                    }
-                }
-            );
-
-            result = (
-                response.candidates?.[0]?.content?.parts || []
-            )
-                .filter(part => !part.thought)
-                .map(part => part.text || '')
-                .join('');
-
-        } else {
-            const payload = {
-                model: profile.model,
-
-                messages: [{
-                    role: 'user',
-                    content: text
-                }]
-            };
-
-            if (
-                /gpt-oss|^o[134](?:-|$)|gpt-5/i.test(
-                    profile.model
-                )
-            ) {
-                payload.max_completion_tokens =
-                    test ? 512 : 1400;
-
-                if (
-                    provider === 'groq' &&
-                    /gpt-oss/i.test(profile.model)
-                ) {
-                    payload.reasoning_effort = 'low';
-                }
-
-            } else {
-                payload.max_tokens = test ? 32 : 700;
-            }
-
-            const response = await request(
-                'POST',
-                `${cfg.base}/chat/completions`,
-                {
-                    Authorization: `Bearer ${key}`,
-                    'Content-Type': 'application/json'
-                },
-                payload
-            );
-
-            result =
-                response.choices?.[0]?.message?.content || '';
-        }
-
-        result = String(result)
-            .replace(/<think>[\s\S]*?<\/think>/gi, '')
-            .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
-            .trim();
-
-        if (!result) throw new Error('EMPTY');
-
-        return result;
-    }
-
-    async function fetchModels(profile) {
-        const cfg = PROVIDERS[profile.provider];
-        const key = getSelectedKey(profile);
-
-        const headers = {};
-
-        if (profile.provider === 'gemini') {
-            if (!key) throw new Error('NO_KEY');
-
-            headers['x-goog-api-key'] = key;
-
-        } else if (key) {
-            headers.Authorization = `Bearer ${key}`;
-
-        } else if (profile.provider !== 'openrouter') {
-            throw new Error('NO_KEY');
-        }
-
-        const response = await request(
-            'GET',
-            `${cfg.base}/models`,
-            headers
-        );
-
-        let models;
-
-        if (profile.provider === 'gemini') {
-            models = (response.models || [])
-                .filter(model =>
-                    model.supportedGenerationMethods?.includes(
-                        'generateContent'
-                    )
-                )
-                .map(model =>
-                    String(model.name).replace(/^models\//, '')
-                );
-
-        } else {
-            models = (response.data || [])
-                .map(model => model.id)
-                .filter(Boolean);
-        }
-
-        return [...new Set(models)].sort();
-    }
-
-    // =====================================================
-    // AI DASHBOARD
-    // =====================================================
-
-    function addOption(select, value, label) {
-        const option = document.createElement('option');
-
-        option.value = value;
-        option.textContent = label;
-
-        select.appendChild(option);
-    }
-
-    Object.entries(PROVIDERS).forEach(([key, cfg]) => {
-        addOption($('provider'), key, cfg.name);
-    });
-
-    function currentModel() {
-        return $('model').value === '__custom__'
-            ? $('custom-model').value.trim()
-            : $('model').value;
-    }
-
-    function formProfile() {
-        return {
-            id: activeId,
-            name: $('profile-name').value.trim(),
-            provider: $('provider').value,
-            model: currentModel(),
-            keys: uniqueKeys($('keys').value).join('\n'),
-            keyIndex: Number($('key-index').value) || 0
-        };
-    }
-
-    function renderModels(provider, selected) {
-        const select = $('model');
-
-        select.replaceChildren();
-
-        const models = [...new Set([
-            PROVIDERS[provider].model,
-            ...(state.models[provider] || []),
-            selected
-        ].filter(Boolean))];
-
-        models.forEach(model => {
-            addOption(select, model, model);
-        });
-
-        addOption(
-            select,
-            '__custom__',
-            '＋ Model tùy chỉnh'
-        );
-
-        select.value =
-            selected || PROVIDERS[provider].model;
-
-        $('custom-model').hidden = true;
-        $('custom-model').value = '';
-    }
-
-    function renderKeys(index = 0) {
-        const keys = uniqueKeys($('keys').value);
-
-        $('key-count').textContent =
-            `${keys.length} API Key`;
-
-        $('key-index').replaceChildren();
-
-        if (!keys.length) {
-            addOption($('key-index'), '0', 'Chưa có Key');
-        }
-
-        keys.forEach((_, i) => {
-            addOption(
-                $('key-index'),
-                String(i),
-                `API Key ${i + 1}`
-            );
-        });
-
-        $('key-index').value = String(
-            clamp(Number(index) || 0, 0, Math.max(0, keys.length - 1))
-        );
-    }
-
-    function markDirty() {
-        state.dirty = true;
-        state.revision++;
-
-        $('dirty').hidden = false;
-
-        status('idle', 'Cấu hình đã thay đổi.');
-    }
-
-    function renderProfile() {
-        const profile = activeProfile();
-
-        $('profiles').replaceChildren();
-
-        profiles.forEach((item, index) => {
-            const provider = PROVIDERS[item.provider].name;
-
-            addOption(
-                $('profiles'),
-                item.id,
-                item.name
-                    ? `${item.name} · ${provider}`
-                    : `${provider} · Hồ sơ ${index + 1}`
-            );
-        });
-
-        $('profiles').value = activeId;
-        $('profile-name').value = profile.name || '';
-        $('provider').value = profile.provider;
-
-        $('keys').value =
-            uniqueKeys(profile.keys).join(', ');
-
-        $('key-guide').href =
-            PROVIDERS[profile.provider].guide;
-
-        $('delete-profile').disabled =
-            profiles.length <= 1;
-
-        $('current-provider').textContent =
-            profile.name || PROVIDERS[profile.provider].name;
-
-        renderModels(profile.provider, profile.model);
-        renderKeys(profile.keyIndex);
-
-        hideKeys();
-
-        state.dirty = false;
-        state.revision++;
-
-        $('dirty').hidden = true;
-
-        status('idle', 'Chưa kiểm tra kết nối.');
-    }
-
-    function discardChanges() {
-        return !state.dirty ||
-            confirm('Bỏ các thay đổi chưa lưu?');
-    }
-
-    $('profiles').onchange = () => {
-        if (!discardChanges()) {
-            $('profiles').value = activeId;
-            return;
-        }
-
-        activeId = $('profiles').value;
-
-        saveProfiles();
-        renderProfile();
-    };
-
-    $('provider').onchange = () => {
-        const provider = $('provider').value;
-
-        $('keys').value = '';
-
-        $('key-guide').href =
-            PROVIDERS[provider].guide;
-
-        renderModels(provider, PROVIDERS[provider].model);
-        renderKeys();
-
-        hideKeys();
-        markDirty();
-    };
-
-    $('model').onchange = () => {
-        const custom =
-            $('model').value === '__custom__';
-
-        $('custom-model').hidden = !custom;
-
-        if (custom) $('custom-model').focus();
-
-        markDirty();
-    };
-
-    $('profile-name').oninput = markDirty;
-    $('custom-model').oninput = markDirty;
-    $('key-index').onchange = markDirty;
-
-    $('keys').oninput = () => {
-        renderKeys($('key-index').value);
-        markDirty();
-    };
-
-    $('keys').addEventListener('paste', event => {
-        const input = event.currentTarget;
-        const value = event.clipboardData?.getData('text');
-
-        if (!value || !/[\r\n]/.test(value)) return;
-
-        event.preventDefault();
-
-        input.setRangeText(
-            uniqueKeys(value).join(', '),
-            input.selectionStart,
-            input.selectionEnd,
-            'end'
-        );
-
-        input.dispatchEvent(new Event('input'));
-    });
-
-    $('show-keys').onclick = () => {
-        const visible = $('keys').type === 'text';
-
-        $('keys').type = visible ? 'password' : 'text';
-
-        $('show-keys').textContent =
-            visible ? '👁' : '◉';
-    };
-
-    $('add-profile').onclick = () => {
-        if (!discardChanges()) return;
-
-        const profile = newProfile();
-
-        profiles.push(profile);
-        activeId = profile.id;
-
-        saveProfiles();
-        renderProfile();
-
-        $('profile-name').focus();
-    };
-
-    $('delete-profile').onclick = () => {
-        if (profiles.length <= 1) return;
-
-        if (!confirm('Xóa hồ sơ AI và các Key của hồ sơ này?')) {
-            return;
-        }
-
-        profiles = profiles.filter(p => p.id !== activeId);
-
-        activeId = profiles[0].id;
-
-        saveProfiles();
-        renderProfile();
-
-        notify('Đã xóa hồ sơ.');
-    };
-
-    $('save-profile').onclick = () => {
-        const profile = formProfile();
-
-        if (!profile.model) {
-            status('warn', 'Bạn chưa nhập model.');
-            return;
-        }
-
-        Object.assign(activeProfile(), profile);
-
-        saveProfiles();
-        renderProfile();
-
-        notify('Đã lưu hồ sơ AI.');
-    };
-
-    $('clear-keys').onclick = () => {
-        if (!confirm('Xóa các Key trong biểu mẫu?')) return;
-
-        $('keys').value = '';
-
-        renderKeys();
-        hideKeys();
-        markDirty();
-    };
-
-    $('default-model').onclick = () => {
-        const provider = $('provider').value;
-
-        renderModels(provider, PROVIDERS[provider].model);
-
-        markDirty();
-    };
-
-    function setBusy(value) {
-        state.busy = value;
-
-        for (const id of [
-            'test-api',
-            'fetch-models',
-            'explain'
-        ]) {
-            $(id).disabled = value;
-        }
-    }
-
-    $('fetch-models').onclick = async () => {
-        if (state.busy) return;
-
-        const profile = formProfile();
-        const revision = state.revision;
-
-        setBusy(true);
-
-        status('working', 'Đang tải danh sách model...');
-
-        try {
-            const models = await fetchModels(profile);
-
-            if (revision !== state.revision) return;
-
-            state.models[profile.provider] = models;
-
-            renderModels(profile.provider, profile.model);
-
-            status(
-                'idle',
-                `Đã tải ${models.length} model.`
-            );
-
-        } catch (error) {
-            if (revision === state.revision) {
-                status('error', errorMessage(error));
-            }
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    $('test-api').onclick = async () => {
-        if (state.busy) return;
-
-        const profile = formProfile();
-
-        const revision = state.revision;
-
-        setBusy(true);
-        hideKeys();
-
-        $('test-api').textContent = 'Đang test...';
-
-        status('working', 'Đang kiểm tra kết nối...');
-
-        const start = performance.now();
-
-        try {
-            await askAI(
-                profile,
-                'Reply with only the word OK.',
-                true
-            );
-
-            if (state.revision !== revision) return;
-
-            const ms = Math.round(performance.now() - start);
-
-            status(
-                'ok',
-                `● ${PROVIDERS[profile.provider].name} · ${ms} ms`
-            );
-
-            notify('Test API thành công.');
-
-        } catch (error) {
-            if (state.revision === revision) {
-                status(
-                    error.status === 429 ? 'warn' : 'error',
-                    errorMessage(error)
-                );
-            }
-        } finally {
-            $('test-api').textContent = 'Test API';
-
-            setBusy(false);
-        }
-    };
-
-    // =====================================================
-    // STUDY HISTORY
-    // =====================================================
-
-    function updateHistoryCount() {
-        $('history-count').textContent =
-            `${history.length} mục`;
-    }
-
-    function renderHistory() {
-        const container = $('history-list');
-
-        const search = $('search').value
-            .trim()
-            .toLowerCase();
-
-        container.replaceChildren();
-
-        const entries = history.filter(item =>
-            !search ||
-            item.question.toLowerCase().includes(search) ||
-            item.answer.toLowerCase().includes(search)
-        );
-
-        if (!entries.length) {
-            const empty = document.createElement('div');
-
-            empty.className = 'card muted';
-            empty.textContent = 'Chưa có nội dung phù hợp.';
-
-            container.appendChild(empty);
-        }
-
-        entries.forEach(item => {
-            const card = document.createElement('div');
-
-            card.className = 'card history-item';
-
-            const title = document.createElement('strong');
-            title.textContent = item.question;
-
-            const answer = document.createElement('div');
-
-            answer.className = 'history-answer';
-            answer.textContent = item.answer;
-
-            const copy = document.createElement('button');
-
-            copy.className = 'btn';
-            copy.textContent = 'Sao chép giải thích';
-
-            copy.onclick = async () => {
-                try {
-                    await navigator.clipboard.writeText(item.answer);
-                    notify('Đã sao chép.');
-                } catch {
-                    notify('Trình duyệt không cho phép sao chép.');
-                }
-            };
-
-            card.append(title, answer, copy);
-
-            container.appendChild(card);
-        });
-
-        updateHistoryCount();
-    }
-
-    let studyRevision = 0;
-
-    $('question').addEventListener('input', () => {
-        studyRevision++;
-
-        $('study-result').hidden = true;
-        $('study-result').textContent = '';
-    });
-
-    $('clear-question').onclick = () => {
-        studyRevision++;
-
-        $('question').value = '';
-        $('study-result').textContent = '';
-        $('study-result').hidden = true;
-    };
-
-    $('explain').onclick = async () => {
-        if (state.busy) return;
-
-        const question = $('question').value.trim();
-
-        if (!question) {
-            notify('Hãy nhập nội dung cần giải thích.');
-            return;
-        }
-
-        const result = $('study-result');
-
-        const cached = history.find(item =>
-            item.question === question
-        );
-
-        result.hidden = false;
-
-        if (cached) {
-            result.textContent = cached.answer;
-            notify('Đã sử dụng nội dung đã lưu.');
-            return;
-        }
-
-        const revision = studyRevision;
-
-        const profile = { ...activeProfile() };
-
-        setBusy(true);
-
-        result.textContent = 'Đang tạo giải thích...';
-
-        status('working', 'AI đang xử lý...');
-
-        try {
-            const explanation = await askAI(
-                profile,
-                `Bạn là gia sư hỗ trợ ôn tập.
-Hãy giải thích bằng tiếng Việt dễ hiểu.
-Tập trung vào kiến thức, phương pháp và ví dụ.
-Không chỉ đưa ra đáp án ngắn.
-Nội dung người dùng cần học:
-
-${question}`
-            );
-
-            if (revision === studyRevision) {
-                result.textContent = explanation;
-            }
-
-            history.unshift({
-                question,
-                answer: explanation,
-                createdAt: Date.now()
-            });
-
-            history = history.slice(0, 100);
-
-            write('qk_study_history', history);
-
-            updateHistoryCount();
-
-            status('ok', 'Đã tạo giải thích.');
-
-        } catch (error) {
-            if (revision === studyRevision) {
-                result.textContent = errorMessage(error);
-            }
-
-            status('error', errorMessage(error));
-
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    $('search').oninput = renderHistory;
-
-    $('clear-history').onclick = () => {
-        if (!confirm('Xóa toàn bộ lịch sử ôn tập?')) return;
-
-        history = [];
-
-        write('qk_study_history', history);
-
-        renderHistory();
-
-        notify('Đã xóa lịch sử.');
-    };
-
-    // =====================================================
-    // BACKUP & RESTORE
-    // =====================================================
-
-    function downloadJSON(filename, data) {
-        const blob = new Blob(
-            [JSON.stringify(data, null, 2)],
-            { type: 'application/json;charset=utf-8' }
-        );
-
-        const url = URL.createObjectURL(blob);
-
-        const anchor = document.createElement('a');
-
-        anchor.href = url;
-        anchor.download = filename;
-
-        anchor.click();
-
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-    }
-
-    $('backup').onclick = () => {
-        downloadJSON(
-            'quangkhoi-glass-settings.json',
-            {
-                version: VERSION,
-                settings
-            }
-        );
-
-        notify('Đã sao lưu giao diện, không kèm Key.');
-    };
-
-    $('export-history').onclick = () => {
-        downloadJSON(
-            'quangkhoi-study-history.json',
-            history
-        );
-    };
-
-    $('restore').onclick = () => {
-        $('restore-file').click();
-    };
-
-    $('restore-file').onchange = async event => {
-        const file = event.target.files?.[0];
-
-        if (!file) return;
-
-        try {
-            if (file.size > 1024 * 1024) {
-                throw new Error('SIZE');
-            }
-
-            const data = JSON.parse(await file.text());
-
-            if (
-                !data.settings ||
-                typeof data.settings !== 'object' ||
-                Array.isArray(data.settings)
-            ) {
-                throw new Error('INVALID');
-            }
-
-            settings = validateSettings(data.settings);
-
-            saveSettings();
-            syncSettings();
-            loadLogo();
-            positionPanel();
-
-            notify('Đã khôi phục giao diện.');
-
-        } catch {
-            notify('Tệp cấu hình không hợp lệ.');
-        }
-
-        event.target.value = '';
-    };
-
-    // =====================================================
-    // KEYBOARD SHORTCUTS
-    // =====================================================
-
-    const modKey = /Mac/i.test(navigator.platform)
-        ? 'Alt'
-        : 'Control';
-
-    let modifierOnly = false;
-
-    window.addEventListener('keydown', event => {
-        if (event.repeat) return;
-
-        if (
-            event.key === modKey &&
-            !event.shiftKey &&
-            !event.metaKey &&
-            (modKey === 'Alt'
-                ? !event.ctrlKey
-                : !event.altKey)
-        ) {
-            modifierOnly = true;
-        } else {
-            modifierOnly = false;
-        }
-    }, true);
-
-    window.addEventListener('keyup', event => {
-        if (event.key === modKey && modifierOnly) {
-            toggleUI();
-        }
-
-        modifierOnly = false;
-    }, true);
-
-    window.addEventListener('blur', () => {
-        modifierOnly = false;
-        hideKeys();
-    });
-  
-    let gesture = null;
-
-    window.addEventListener('touchstart', event => {
-        if (event.touches.length > 3) {
-            gesture = null;
-            return;
-        }
-
-        if (event.touches.length === 3) {
-            gesture = {
-                time: performance.now(),
-                points: new Map(
-                    Array.from(event.touches).map(touch => [
-                        touch.identifier,
-                        [touch.clientX, touch.clientY]
-                    ])
-                )
-            };
-        }
+        if (ok) toggleHiddenUi();
+        touchStartTime = 0;
+      }
     }, { passive: true });
+  }
 
-    function checkGesture(event) {
-        if (!gesture) return;
+  function onQuestionChangedOrUpdated() {
+    const dom = extractQuestionFromDom();
+    if (!dom.text) return;
 
-        for (const touch of event.changedTouches) {
-            const point = gesture.points.get(touch.identifier);
-
-            if (
-                !point ||
-                Math.hypot(
-                    touch.clientX - point[0],
-                    touch.clientY - point[1]
-                ) > 25
-            ) {
-                gesture = null;
-                return;
-            }
-        }
+    const qKey = getCurrentQuestionId() || 'txt_' + normText(dom.text).slice(0, 60);
+    if (qKey !== state.lastQuestionKey) {
+      state.lastQuestionKey = qKey;
+      clearAllAnswerMarks();
+      const box = state.shadow?.querySelector('#explain-box');
+      if (box) {
+        box.style.display = 'none';
+        box.textContent = '';
+      }
     }
 
-    window.addEventListener(
-        'touchmove',
-        checkGesture,
-        { passive: true }
-    );
+    checkWrongAndCaptureRevealedAnswer();
+    highlightCorrectAnswers();
 
-    window.addEventListener('touchend', event => {
-        checkGesture(event);
+    if (state.aiEnabled) {
+      const q = state.questionsMap.get(qKey);
+      const hasAnswer = q && q.answers && q.answers.length > 0;
+      if (!hasAnswer && !state.solvedLockKeys.has(qKey) && !cacheLoadAnswer(dom.text, dom.options)) {
+        solveCurrentQuestionWithAi(false);
+      }
+    }
+  }
 
-        if (!gesture || event.touches.length) return;
+  function setupDomObserver() {
+    let debounceTimer = null;
+    const obs = new MutationObserver(() => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(onQuestionChangedOrUpdated, 260);
+    });
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-correct'] });
+  }
 
-        if (performance.now() - gesture.time <= 500) {
-            toggleUI();
-        }
+  function startQuizSolver() {
+    injectPageStyles();
+    buildUi();
+    setupDomObserver();
+    setTimeout(onQuestionChangedOrUpdated, 800);
+  }
 
-        gesture = null;
-    }, { passive: true });
-
-    window.addEventListener('touchcancel', () => {
-        gesture = null;
-    }, { passive: true });
-  
-    syncSettings();
-    loadLogo();
-    renderProfile();
-    renderHistory();
-
-    expand(settings.pinned);
-
-    positionPanel();
-
-    console.info(
-        `[Project Edit by quangkhoi] v${VERSION} initialized`
-    );
-
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startQuizSolver);
+  } else {
+    startQuizSolver();
+  }
 })();
