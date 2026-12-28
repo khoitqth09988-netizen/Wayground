@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wayground & Quizizz Helper
-// @namespace    https://github.com/khoitqth09988-netizen/Wayground/edit/main/Script.js
-// @version      1.2.3
+// @namespace    https://github.com/khoitqth09988-netizen/Wayground/main/Script.js
+// @version      1.0.0
 // @description  công cụ hỗ trợ làm wayground
 // @author       quangkhoi (Project Edit by quangkhoi)
 // @match        *://*.wayground.com/*
@@ -31,7 +31,7 @@
 
   const DEFAULT_LOGO_URL = 'https://cdn11.dienmaycholon.vn/filewebdmclnew/public/userupload/files/Image%20FP_2024/hinh-anime-2.jpg';
   const SCRIPT_TITLE = 'Wayground Helper';
-  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.7';
+  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.0.0';
 
   const PROVIDER_CONFIG = {
     groq: {
@@ -68,7 +68,7 @@
     },
     gemini: {
       label: 'Google Gemini (Free)',
-      defaultModel: 'gemini-2.5-flash-lite',
+      defaultModel: 'gemini-3.5-flash-lite',
       modelsEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
       keyGuideUrl: 'https://aistudio.google.com/apikey',
       keyGuideText: 'Lấy Key Gemini ↗',
@@ -136,6 +136,7 @@
     antiCheatEnabled: getStoredBool('antiCheatEnabled', true),
     autoFallbackApi: getStoredBool('autoFallbackApi', true),
     ghostModeEnabled: getStoredBool('ghostModeEnabled', false),
+    batchEnabled: getStoredBool('batchEnabled', true),
 
     logoUrl: getStoredVal('logoUrl', DEFAULT_LOGO_URL) || DEFAULT_LOGO_URL,
     answerColor: getStoredVal('answerColor', '#22c55e') || '#22c55e',
@@ -161,6 +162,12 @@
     solvedLockKeys: new Set(),
     keyCooldowns: new Map(),      // key -> timestamp ms
     fetchedModelsMap: {},         // provider -> string[]
+
+    batchRunning: false,          // đang gửi lô
+    batchPending: false,          // đã hẹn giờ, chưa chạy
+    batchBackoffUntil: 0,         // sau lỗi lô: không tự gọi lại trước mốc này (ms)
+    batchSentKeys: new Set(),     // qId đã nằm trong một lô có phản hồi, không tự gom lại
+    batchTimer: null,
 
     lastQuestionKey: '',
     aiStatus: 'idle',             // idle | working | ok | warn | error
@@ -410,6 +417,7 @@
                     scanGamePayload(JSON.parse(txt));
                     renderAnswersMenu();
                     highlightCorrectAnswers();
+                    scheduleBatchSolve(1500, true);
                   } catch {}
                 }
               }).catch(() => {});
@@ -433,6 +441,7 @@
                   scanGamePayload(JSON.parse(txt));
                   renderAnswersMenu();
                   highlightCorrectAnswers();
+                  scheduleBatchSolve(1500, true);
                 }
               } catch {}
             });
@@ -877,6 +886,10 @@
       .filter(Boolean);
   }
 
+  function hasAnyApiKey() {
+    return state.apiProfiles.some((p) => parseKeys(p.keys).length > 0);
+  }
+
   function gmRequestJson(method, url, headers, bodyObj, timeout = 18000) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -898,9 +911,12 @@
     });
   }
 
-  async function callSingleProviderKey(provider, model, apiKey, promptText, imageB64, isExplain) {
+  // maxOut = 0: dùng giới hạn token mặc định (giải lẻ / giải thích).
+  // maxOut > 0: lô nhiều câu, tăng giới hạn token đầu ra và timeout.
+  async function callSingleProviderKey(provider, model, apiKey, promptText, imageB64, isExplain, maxOut = 0) {
     const cfg = PROVIDER_CONFIG[provider] || PROVIDER_CONFIG.groq;
     const useVision = Boolean(imageB64 && state.visionEnabled && cfg.supportsVision(model));
+    const reqTimeout = maxOut ? 60000 : 18000;
 
     if (provider === 'gemini') {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -912,9 +928,9 @@
         contents: [{ parts }],
         generationConfig: {
           temperature: 0.2,
-          maxOutputTokens: isExplain ? 320 : 120,
+          maxOutputTokens: maxOut || (isExplain ? 320 : 120),
         },
-      });
+      }, reqTimeout);
       if (res.status === 429) throw { code: 429, msg: 'Gemini 429 Rate Limit' };
       if (res.status < 200 || res.status >= 300) {
         throw new Error(res.json?.error?.message || `HTTP ${res.status}`);
@@ -954,16 +970,16 @@
 
     if (isReasoningModel(model)) {
       payload.temperature = 1;
-      payload.max_completion_tokens = isExplain ? 900 : 512;
+      payload.max_completion_tokens = maxOut ? maxOut + 1500 : (isExplain ? 900 : 512);
       if (supportsReasoningEffort(provider, model)) {
         payload.reasoning_effort = 'low';
       }
     } else {
       payload.temperature = 0.2;
-      payload.max_tokens = isExplain ? 240 : 75;
+      payload.max_tokens = maxOut || (isExplain ? 240 : 75);
     }
 
-    const res = await gmRequestJson('POST', url, headers, payload);
+    const res = await gmRequestJson('POST', url, headers, payload, reqTimeout);
     if (res.status === 429) throw { code: 429, msg: `${provider} 429 Rate Limit` };
     if (res.status < 200 || res.status >= 300) {
       throw new Error(res.json?.error?.message || `HTTP ${res.status}`);
@@ -977,7 +993,7 @@
     return rawContent;
   }
 
-  async function callAiProvider(promptText, imageUrl = '', isExplain = false) {
+  async function callAiProvider(promptText, imageUrl = '', isExplain = false, maxOut = 0) {
     const active = getActiveProfile();
     const candidates = state.autoFallbackApi
       ? [active, ...state.apiProfiles.filter((p) => p.id !== active.id)]
@@ -998,7 +1014,7 @@
         }
         try {
           setAiIndicatorColor('working', `Đang gọi ${prof.provider}...`);
-          const answer = await callSingleProviderKey(prof.provider, model, key, promptText, imageB64, isExplain);
+          const answer = await callSingleProviderKey(prof.provider, model, key, promptText, imageB64, isExplain, maxOut);
           if (answer) {
             setAiIndicatorColor('ok', `Hoạt động tốt (${prof.provider} • ${model})`);
             return answer;
@@ -1076,6 +1092,187 @@
       }
     }
     return [clean];
+  }
+
+  // -------------------- BATCH SOLVE (1 REQUEST / LÔ) --------------------
+  const BATCH_SIZE = 20;
+  const BATCH_LETTERS = 'ABCDEF';
+
+  // Gom các câu trong questionsMap chưa có đáp án.
+  // Câu có ảnh (khi Vision bật) để đường giải lẻ xử lý.
+  function collectBatchCandidates(force = false) {
+    const out = [];
+    for (const q of state.questionsMap.values()) {
+      if (!q.text) continue;
+      if (q.answers && q.answers.length) continue;
+      if (q.imageUrl && state.visionEnabled) continue;
+      if (!force && (state.solvedLockKeys.has(q.id) || state.batchSentKeys.has(q.id))) continue;
+      const cached = cacheLoadAnswer(q.text, q.options);
+      if (cached && cached.length) {
+        q.answers = cached;
+        q.source = 'cache';
+        state.solvedLockKeys.add(q.id);
+        continue;
+      }
+      out.push(q);
+    }
+    return out;
+  }
+
+  function buildBatchPrompt(chunk) {
+    const head =
+      'Bạn làm bài trắc nghiệm. Với mỗi câu dưới đây hãy chọn đáp án đúng nhất.\n' +
+      'Chỉ trả về MỘT mảng JSON, không giải thích, không markdown. Mỗi phần tử có dạng {"n":<số câu>,"a":[...]}.\n' +
+      '- Câu có lựa chọn: "a" là danh sách chữ cái đáp án đúng, ví dụ ["B"]. Câu chọn nhiều đáp án thì liệt kê nhiều chữ cái.\n' +
+      '- Câu không có lựa chọn (điền chỗ trống): "a" là ["đáp án ngắn gọn"].\n\n';
+    const body = chunk
+      .map((q, i) => {
+        const opts = (q.options || []).map((o, j) => `${BATCH_LETTERS[j] || j + 1}. ${o}`).join('\n');
+        const multi = /MSQ|MULTI/.test(q.type || '') ? ' (chọn nhiều đáp án)' : '';
+        return `Câu ${i + 1}${multi}: ${q.text}\n${opts || '(không có lựa chọn)'}`;
+      })
+      .join('\n\n');
+    return head + body;
+  }
+
+  // Trả về Map(số câu trong lô -> mảng chuỗi đáp án thô)
+  function parseBatchReply(reply) {
+    const clean = cleanAiText(reply).replace(/```json|```/gi, '');
+    let objs = [];
+    const s = clean.indexOf('[');
+    const e = clean.lastIndexOf(']');
+    if (s >= 0 && e > s) {
+      try {
+        const arr = JSON.parse(clean.slice(s, e + 1));
+        if (Array.isArray(arr)) objs = arr;
+      } catch {}
+    }
+    if (objs.length === 0) {
+      // JSON bị cắt giữa chừng: nhặt từng object hoàn chỉnh
+      (clean.match(/\{[^{}]*\}/g) || []).forEach((m) => {
+        try { objs.push(JSON.parse(m)); } catch {}
+      });
+    }
+    const out = new Map();
+    objs.forEach((o) => {
+      const n = Number(o?.n);
+      if (!Number.isInteger(n) || o.a === undefined || o.a === null) return;
+      out.set(n, Array.isArray(o.a) ? o.a.map(String) : [String(o.a)]);
+    });
+    return out;
+  }
+
+  // Đổi đáp án thô (chữ cái hoặc nội dung) thành đúng chuỗi lựa chọn của câu.
+  function resolveBatchAnswers(q, rawList) {
+    const opts = q.options || [];
+    if (opts.length === 0) return rawList.map((a) => String(a).trim()).filter(Boolean).slice(0, 1);
+
+    const tokens = [];
+    rawList.forEach((a) => {
+      const t = String(a).trim();
+      if (/^[A-F](\s*[,;&]\s*[A-F])+$/i.test(t)) t.split(/[\s,;&]+/).filter(Boolean).forEach((x) => tokens.push(x));
+      else tokens.push(t);
+    });
+
+    const res = [];
+    const push = (o) => { if (o && !res.includes(o)) res.push(o); };
+    tokens.forEach((t) => {
+      const single = t.match(/^([A-F])\s*(?:[.):]\s*.*)?$/i);
+      if (single) {
+        push(opts[BATCH_LETTERS.indexOf(single[1].toUpperCase())]);
+        return;
+      }
+      const nt = normText(t);
+      if (!nt) return;
+      push(opts.find((o) => normText(o) === nt) || opts.find((o) => normText(o).includes(nt) || nt.includes(normText(o))));
+    });
+    return res;
+  }
+
+  async function batchSolveAll(force = false) {
+    if (state.batchRunning) {
+      if (force) showToast('Đang giải một lô trước đó, chờ chút...', 'warn');
+      return;
+    }
+    if (!force && !(state.batchEnabled && state.aiEnabled)) return;
+    if (force) state.batchBackoffUntil = 0;
+
+    const cands = collectBatchCandidates(force);
+    if (cands.length === 0) {
+      if (force) showToast('Không còn câu nào cần giải', 'info');
+      highlightCorrectAnswers();
+      renderAnswersMenu();
+      return;
+    }
+
+    state.batchRunning = true;
+    let solved = 0;
+    try {
+      showToast(`AI đang giải trước ${cands.length} câu...`, 'info');
+      for (let i = 0; i < cands.length; i += BATCH_SIZE) {
+        const chunk = cands.slice(i, i + BATCH_SIZE);
+
+        let reply;
+        try {
+          reply = await callAiProvider(buildBatchPrompt(chunk), '', false, chunk.length * 40 + 200);
+        } catch (err) {
+          // Lô lỗi: không đánh dấu "đã gửi", nghỉ 60s rồi đường giải lẻ tiếp quản.
+          state.batchBackoffUntil = Date.now() + 60000;
+          showToast('Giải lô thất bại: ' + (err?.message || err), 'err');
+          break;
+        }
+
+        // Lô có phản hồi: không tự gom lại, câu nào AI bỏ sót sẽ được giải lẻ khi tới câu đó.
+        chunk.forEach((q) => state.batchSentKeys.add(q.id));
+
+        const map = parseBatchReply(reply);
+        chunk.forEach((q, j) => {
+          const raw = map.get(j + 1);
+          if (!raw) return;
+          const answers = resolveBatchAnswers(q, raw);
+          if (answers.length === 0) return;
+          q.answers = answers;
+          q.source = 'ai-batch';
+          state.solvedLockKeys.add(q.id);
+          state.solvedLockKeys.add('txt_' + normText(q.text).slice(0, 60));
+          cacheSaveAnswer(q.text, q.options, answers);
+          solved++;
+        });
+      }
+    } finally {
+      state.batchRunning = false;
+    }
+
+    highlightCorrectAnswers();
+    renderAnswersMenu();
+    showToast(`Đã giải trước ${solved}/${cands.length} câu`, solved ? 'ok' : 'warn');
+
+    // Có payload mới đến trong lúc đang chạy thì gom tiếp; còn lại để câu hiện tại được giải lẻ nếu thiếu.
+    scheduleBatchSolve(800);
+    setTimeout(onQuestionChangedOrUpdated, 300);
+  }
+
+  // Trả về true nếu lô đang chờ/đang chạy/vừa được hẹn (đường giải lẻ nên đứng ngoài).
+  // reset = true: dời giờ chạy (dùng khi payload mới về, để gom nhiều payload thành một lượt).
+  function scheduleBatchSolve(delay = 1500, reset = false) {
+    if (!state.batchEnabled || !state.aiEnabled) return false;
+    if (state.batchRunning) return true;
+    if (Date.now() < state.batchBackoffUntil) return false;
+    if (!hasAnyApiKey()) return false;
+
+    if (state.batchPending) {
+      if (!reset) return true;
+      clearTimeout(state.batchTimer);
+    } else if (collectBatchCandidates(false).length === 0) {
+      return false;
+    }
+
+    state.batchPending = true;
+    state.batchTimer = setTimeout(() => {
+      state.batchPending = false;
+      batchSolveAll(false);
+    }, delay);
+    return true;
   }
 
   async function solveCurrentQuestionWithAi(force = false) {
@@ -1807,6 +2004,10 @@
                 <label class="switch"><input type="checkbox" id="chk-ai" /><span class="slider"></span></label>
               </div>
               <div class="row-toggle">
+                <span>AI giải trước toàn bộ (1 lượt)</span>
+                <label class="switch"><input type="checkbox" id="chk-batch" /><span class="slider"></span></label>
+              </div>
+              <div class="row-toggle">
                 <span>AI đọc ảnh câu hỏi (Vision)</span>
                 <label class="switch"><input type="checkbox" id="chk-vision" /><span class="slider"></span></label>
               </div>
@@ -1824,6 +2025,7 @@
               <button class="btn btn-primary" id="btn-solve-now">⚡ Giải AI (Alt+A)</button>
               <button class="btn" id="btn-explain-now">💡 Giải thích AI</button>
             </div>
+            <button class="btn" id="btn-batch-now">📦 Giải toàn bộ ngay</button>
             <div id="explain-box"></div>
           </div>
 
@@ -2106,7 +2308,10 @@
 
     bindToggle('chk-ans', 'ansEnabled', () => toggleAllInjectedAnswers());
     bindToggle('chk-ai', 'aiEnabled', (v) => {
-      if (v) solveCurrentQuestionWithAi(false);
+      if (v && !scheduleBatchSolve(0)) solveCurrentQuestionWithAi(false);
+    });
+    bindToggle('chk-batch', 'batchEnabled', (v) => {
+      if (v) scheduleBatchSolve(0);
     });
     bindToggle('chk-vision', 'visionEnabled');
     bindToggle('chk-notif', 'notificationsEnabled');
@@ -2114,6 +2319,7 @@
 
     state.shadow.querySelector('#btn-solve-now')?.addEventListener('click', () => solveCurrentQuestionWithAi(true));
     state.shadow.querySelector('#btn-explain-now')?.addEventListener('click', () => explainCurrentQuestionWithAi());
+    state.shadow.querySelector('#btn-batch-now')?.addEventListener('click', () => batchSolveAll(true));
     state.shadow.querySelector('#ans-search')?.addEventListener('input', () => renderAnswersMenu());
   }
 
@@ -2451,6 +2657,8 @@
       const q = state.questionsMap.get(qKey);
       const hasAnswer = q && q.answers && q.answers.length > 0;
       if (!hasAnswer && !state.solvedLockKeys.has(qKey) && !cacheLoadAnswer(dom.text, dom.options)) {
+        // Lô đang chờ/đang chạy/vừa được hẹn thì đứng ngoài; không có lô (hết câu cần gom, lô lỗi, tắt batch) thì giải lẻ.
+        if (scheduleBatchSolve(400)) return;
         solveCurrentQuestionWithAi(false);
       }
     }
@@ -2470,6 +2678,7 @@
     buildUi();
     setupDomObserver();
     setTimeout(onQuestionChangedOrUpdated, 800);
+    setTimeout(() => scheduleBatchSolve(0), 2500);
   }
 
   if (document.readyState === 'loading') {
