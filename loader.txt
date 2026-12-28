@@ -1,0 +1,28 @@
+// ==UserScript==
+// @name         Wayground & Quizizz Helper (Loader)
+// @namespace    http://tampermonkey.net/
+// @version      1.0.0
+// @description  script hỗ trợ học tập auto update!
+// @author       quangkhoi
+// @match        *://*.wayground.com/*
+// @match        *://*.quizizz.com/*
+// @run-at       document-start
+// @grant        unsafeWindow
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      generativelanguage.googleapis.com
+// @connect      api.groq.com
+// @connect      openrouter.ai
+// @connect      api.cerebras.ai
+// @connect      api.mistral.ai
+// @connect      api.openai.com
+// @connect      wayground.com
+// @connect      quizizz.com
+// @connect      cf.quizizz.com
+// @connect      media.quizizz.com
+// @connect      *
+// @require      https://raw.githubusercontent.com/khoitqth09988-netizen/Wayground/refs/heads/main/Script.js
+// @updateURL    https://raw.githubusercontent.com/khoitqth09988-netizen/Wayground/refs/heads/main/Script.js
+// @downloadURL  https://raw.githubusercontent.com/khoitqth09988-netizen/Wayground/refs/heads/main/Script.js
+// ==/UserScript==
