@@ -6,6 +6,7 @@
 // @author       quangkhoi
 // @match        *://*.wayground.com/*
 // @match        *://*.quizizz.com/*
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=wayground.com
 // @run-at       document-start
 // @grant        unsafeWindow
 // @grant        GM_getValue
