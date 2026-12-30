@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wayground & Quizizz Helper
 // @namespace    https://github.com/khoitqth09988-netizen/Wayground/edit/main/Script.js
-// @version      1.2.6
+// @version      1.2.7
 // @description  công cụ hỗ trợ làm wayground
 // @author       quangkhoi (Project Edit by quangkhoi)
 // @match        *://*.wayground.com/*
@@ -31,7 +31,7 @@
 
   const DEFAULT_LOGO_URL = 'https://cdn11.dienmaycholon.vn/filewebdmclnew/public/userupload/files/Image%20FP_2024/hinh-anime-2.jpg';
   const SCRIPT_TITLE = 'Wayground Helper';
-  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.6';
+  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.7';
 
   const PROVIDER_CONFIG = {
     groq: {
@@ -138,7 +138,12 @@
     ghostModeEnabled: getStoredBool('ghostModeEnabled', false),
     batchEnabled: getStoredBool('batchEnabled', true),
     autoFillEnabled: getStoredBool('autoFillEnabled', false),
-    animEnabled: getStoredBool('animEnabled', true),
+    // 'on' = luôn bật (mặc định), 'off' = tắt, 'system' = theo cài đặt giảm chuyển động của hệ điều hành
+    animMode: ['on', 'off', 'system'].includes(getStoredVal('animMode', ''))
+      ? getStoredVal('animMode', '')
+      : (getStoredBool('animEnabled', true) ? 'on' : 'off'),
+    animEnabled: true, // tính lại từ animMode trong initDerivedState()
+    autoSaveQuiz: getStoredBool('autoSaveQuiz', true),
     autoFillDelay: Math.min(5000, Math.max(0, Math.round(Number(getStoredVal('autoFillDelay', 800))) || 0)),
     glassAlpha: Math.min(0.9, Math.max(0.12, Number(getStoredVal('glassAlpha', 0.5)) || 0.5)),
     batchSize: Math.round(Math.min(40, Math.max(5, Number(getStoredVal('batchSize', 20)) || 20))),
@@ -191,6 +196,17 @@
     baseColors: [],               // màu từng lựa chọn lúc câu hỏi vừa hiện
     answersDirty: false,
     answersEnter: false,
+
+    savedQuizzes: getStoredVal('savedQuizzes', {}), // id -> { id, title, url, savedAt, updatedAt, n, sig, questions[] }
+    savedIndex: new Map(),        // savedKey(câu, lựa chọn) -> { a: đáp án, s: nguồn }
+    quizId: '',                   // nhận diện bài hiện tại (dấu vân tay các câu hỏi trong payload)
+    quizTitle: '',
+    saveTimer: null,
+    savedTimer: null,
+    lastSave: null,
+    ansView: 'current',
+    savedDirty: false,
+    savedEnter: false,
     statusLast: {},
     cacheTimer: null,
 
@@ -357,6 +373,7 @@
       imageUrl: imageUrl || existing?.imageUrl || '',
     };
     entry.norm = normText(entry.text);
+    entry.quizId = existing?.quizId || state.quizId || '';
 
     if (entry.answers.length > 0) {
       state.solvedLockKeys.add(entry.id);
@@ -421,11 +438,9 @@
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (k === 'questions' && obj.questions && typeof obj.questions === 'object') {
-        if (Array.isArray(obj.questions)) {
-          obj.questions.forEach((q) => ingestQuestionObj(q));
-        } else {
-          Object.values(obj.questions).forEach((q) => ingestQuestionObj(q));
-        }
+        const qlist = Array.isArray(obj.questions) ? obj.questions : Object.values(obj.questions);
+        noteQuizContext(obj, qlist);
+        qlist.forEach((q) => ingestQuestionObj(q));
       } else if (typeof obj[k] === 'object') {
         scanGamePayload(obj[k], depth + 1);
       }
@@ -450,6 +465,7 @@
                     highlightCorrectAnswers();
                     scheduleBatchSolve(1500, true);
                     scheduleAutoFill();
+                    scheduleSaveQuiz(3000);
                   } catch {}
                 }
               }).catch(() => {});
@@ -475,6 +491,7 @@
                   highlightCorrectAnswers();
                   scheduleBatchSolve(1500, true);
                   scheduleAutoFill();
+                  scheduleSaveQuiz(3000);
                 }
               } catch {}
             });
@@ -552,9 +569,6 @@
       html.qk-no-anim .qk-badge,
       html.qk-no-anim .qk-correct-ans,
       html.qk-no-anim .qk-tap { animation: none !important; }
-      @media (prefers-reduced-motion: reduce) {
-        .qk-badge, .qk-correct-ans, .qk-tap { animation: none !important; }
-      }
     `;
   }
 
@@ -694,6 +708,7 @@
     }
     // Đáp án đã bị trang báo sai thì không được nằm lại trong cache cho lần sau
     cacheRemoveAnswer((q && q.text) || dom.text, q && q.options && q.options.length ? q.options : dom.options, wrongText);
+    savedRemoveAnswer((q && q.text) || dom.text, q && q.options && q.options.length ? q.options : dom.options, wrongText);
 
     getOptionElements().forEach((el) => {
       if (normText(extractTextWithLatex(el)) === normText(wrongText)) {
@@ -732,6 +747,7 @@
     clearAllAnswerMarks();
     highlightCorrectAnswers();
     renderAnswersMenu();
+    scheduleSaveQuiz();
   }
 
   function isElementColorLike(el, targetHue) {
@@ -959,7 +975,7 @@
   const CACHE_MAX = 500;
 
   // Giá trị cache: { a: [đáp án], s: 'ai' | 'verified', t: thời điểm }. Dạng mảng cũ vẫn đọc được (nguồn 'cache').
-  function cacheEntry(qText, options) {
+  function cacheOwnEntry(qText, options) {
     const v = state.aiCache[makeCacheKey(qText, options)];
     if (!v) return null;
     if (Array.isArray(v)) return v.length ? { a: v, s: 'cache' } : null;
@@ -967,8 +983,13 @@
     return null;
   }
 
+  // Tra đáp án đã biết: cache AI trước, rồi tới thư viện bài đã lưu (khớp theo nội dung, không phụ thuộc thứ tự lựa chọn)
+  function cacheEntry(qText, options) {
+    return cacheOwnEntry(qText, options) || state.savedIndex.get(savedKey(qText, options)) || null;
+  }
+
   function cacheSourceOf(entry) {
-    return entry && (entry.s === 'verified' || entry.s === 'ai') ? entry.s : 'cache';
+    return entry && (entry.s === 'verified' || entry.s === 'ai' || entry.s === 'game') ? entry.s : 'cache';
   }
 
   function cacheLoadAnswer(qText, options) {
@@ -990,7 +1011,7 @@
   function cacheSaveAnswer(qText, options, answers, source = 'ai') {
     if (!qText || !Array.isArray(answers) || answers.length === 0) return;
     const k = makeCacheKey(qText, options);
-    const old = cacheEntry(qText, options);
+    const old = cacheOwnEntry(qText, options);
     if (old && old.s === 'verified' && source !== 'verified') return; // đáp án đã xác minh không bị AI ghi đè
     delete state.aiCache[k]; // đưa xuống cuối thứ tự chèn để việc dọn cache xóa đúng câu cũ nhất
     state.aiCache[k] = { a: answers, s: source === 'verified' ? 'verified' : 'ai', t: Date.now() };
@@ -1002,7 +1023,7 @@
   function cacheRemoveAnswer(qText, options, wrongText) {
     if (!qText) return;
     const k = makeCacheKey(qText, options);
-    const e = cacheEntry(qText, options);
+    const e = cacheOwnEntry(qText, options);
     if (!e) return;
     const left = e.a.filter((a) => normText(a) !== normText(wrongText));
     if (left.length === e.a.length) return;
@@ -1457,6 +1478,7 @@
     renderAnswersMenu();
     updateStatusCard();
     showToast(`Đã giải trước ${solved}/${cands.length} câu`, solved ? 'ok' : 'warn');
+    scheduleSaveQuiz(1200);
 
     // Có payload mới đến trong lúc đang chạy thì gom tiếp; còn lại để câu hiện tại được giải lẻ nếu thiếu.
     scheduleBatchSolve(800);
@@ -1552,6 +1574,7 @@
         renderAnswersMenu();
         showToast('AI đã giải xong câu hỏi hiện tại', 'ok');
         scheduleAutoFill();
+        scheduleSaveQuiz();
       } else {
         state.singleBackoff.set(qKey, Date.now() + 60000);
         showToast('AI trả lời không khớp lựa chọn nào, thử lại sau hoặc bấm Alt+A', 'warn');
@@ -1684,7 +1707,7 @@
   function backupConfig() {
     const data = {
       _app: 'wayground-helper',
-      _version: '1.2.6',
+      _version: '1.2.7',
       logoUrl: state.logoUrl,
       answerColor: state.answerColor,
       uiAccentColor: state.uiAccentColor,
@@ -1703,7 +1726,8 @@
       batchSize: state.batchSize,
       ghostModeEnabled: state.ghostModeEnabled,
       antiCheatEnabled: state.antiCheatEnabled,
-      animEnabled: state.animEnabled,
+      animMode: state.animMode,
+      autoSaveQuiz: state.autoSaveQuiz,
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1733,10 +1757,12 @@
         });
         [
           'autoFallbackApi', 'visionEnabled', 'notificationsEnabled', 'ansEnabled', 'aiEnabled',
-          'batchEnabled', 'autoFillEnabled', 'ghostModeEnabled', 'antiCheatEnabled', 'animEnabled',
+          'batchEnabled', 'autoFillEnabled', 'ghostModeEnabled', 'antiCheatEnabled', 'autoSaveQuiz',
         ].forEach((k) => {
           if (typeof cfg[k] === 'boolean') setVal(k, cfg[k]);
         });
+        if (['on', 'off', 'system'].includes(cfg.animMode)) setVal('animMode', cfg.animMode);
+        else if (typeof cfg.animEnabled === 'boolean') setVal('animMode', cfg.animEnabled ? 'on' : 'off');
         if (cfg.glassAlpha !== undefined) setVal('glassAlpha', clampNum(cfg.glassAlpha, 0.12, 0.9, state.glassAlpha));
         if (cfg.autoFillDelay !== undefined) setVal('autoFillDelay', Math.round(clampNum(cfg.autoFillDelay, 0, 5000, state.autoFillDelay)));
         if (cfg.batchSize !== undefined) setVal('batchSize', Math.round(clampNum(cfg.batchSize, 5, 40, state.batchSize)));
@@ -2722,6 +2748,76 @@
           transition: none !important;
         }
 
+        /* ===== bài đã lưu ===== */
+        .seg {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 3px;
+          padding: 3px;
+          border-radius: 14px;
+          background: rgba(0, 0, 0, 0.20);
+          box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.30), inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+        }
+        .seg-btn {
+          position: relative;
+          overflow: hidden;
+          border: none;
+          border-radius: 11px;
+          background: transparent;
+          color: var(--text-dim);
+          font-size: 11.5px;
+          font-weight: 600;
+          padding: 6px 4px;
+          cursor: pointer;
+          transition: background 0.3s var(--ease-liquid), color 0.2s, box-shadow 0.3s;
+        }
+        .seg-btn:hover { color: #fff; }
+        .seg-btn.active {
+          color: #fff;
+          background: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 58%), var(--ui-accent);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 4px 12px var(--ui-accent-soft);
+        }
+        .view-col {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .saved-item {
+          background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.04));
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          border-radius: 14px;
+          padding: 8px 10px;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        }
+        .saved-head {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 8px;
+          cursor: pointer;
+        }
+        .saved-title { font-size: 12px; font-weight: 700; word-break: break-word; }
+        .saved-meta { font-size: 10.5px; color: var(--text-dim); margin-top: 2px; }
+        .saved-caret { font-size: 12px; color: var(--text-dim); transition: transform 0.3s var(--ease-liquid); }
+        .saved-item.open .saved-caret { transform: rotate(180deg); }
+        .saved-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+        .saved-detail {
+          flex-direction: column;
+          gap: 5px;
+          margin-top: 8px;
+          max-height: 240px;
+          overflow-y: auto;
+        }
+        .btn.danger {
+          background: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 55%), #dc2626;
+          border-color: rgba(255, 255, 255, 0.4);
+        }
+        #saved-list { display: flex; flex-direction: column; gap: 8px; }
+        #saved-list.enter .saved-item {
+          animation: itemIn 0.38s var(--ease-liquid) both;
+          animation-delay: calc(var(--i, 0) * 22ms);
+        }
+
         /* trình duyệt không hỗ trợ backdrop-filter: nền đặc hơn để vẫn đọc được */
         @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
           .panel, .ghost-bar, .toast { background: rgba(15, 23, 42, 0.92); }
@@ -2733,9 +2829,6 @@
             -webkit-backdrop-filter: none;
           }
           .panel::before { display: none; }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          *, *::before, *::after { transition: none !important; animation: none !important; }
         }
       </style>
 
@@ -2786,6 +2879,7 @@
               </div>
               <div class="status-note" id="st-ans"></div>
               <div class="status-note" id="st-batch"></div>
+              <div class="status-note" id="st-save"></div>
               <div class="progress" id="st-progress"><span></span></div>
               <button class="btn btn-primary btn-sm" id="btn-goto-ai" style="display:none">🔑 Nhập API Key ở tab AI</button>
             </div>
@@ -2817,6 +2911,10 @@
                 <input type="number" id="inp-autofill-delay" min="0" max="5000" step="100" />
                 <span>ms</span>
               </div>
+              <div class="row-toggle" id="row-autosave">
+                <span>Tự động lưu đáp án bài</span>
+                <label class="switch"><input type="checkbox" id="chk-autosave-main" /><span class="slider"></span></label>
+              </div>
             </div>
 
             <div class="card">
@@ -2838,8 +2936,20 @@
 
           <!-- TAB ĐÁP ÁN -->
           <div class="tab-pane" id="pane-answers">
-            <input type="text" id="ans-search" placeholder="🔍 Tìm kiếm câu hỏi hoặc đáp án..." />
-            <div id="ans-list"></div>
+            <div class="seg" id="ans-seg">
+              <button class="seg-btn active" data-view="current">Bài này</button>
+              <button class="seg-btn" data-view="saved">Đã lưu <span id="saved-count">(0)</span></button>
+            </div>
+            <div class="view-col" id="ans-view-current">
+              <div class="flex-row">
+                <input type="text" id="ans-search" placeholder="🔍 Tìm câu hỏi hoặc đáp án..." />
+                <button class="btn btn-sm" id="btn-save-quiz" title="Lưu đáp án của bài này">💾 Lưu</button>
+              </div>
+              <div id="ans-list"></div>
+            </div>
+            <div class="view-col" id="ans-view-saved" style="display:none">
+              <div id="saved-list"></div>
+            </div>
           </div>
 
           <!-- TAB AI (5 FREE) -->
@@ -2933,9 +3043,18 @@
                     <span>Anti-Cheat (ẩn chuyển tab/blur)</span>
                     <label class="switch"><input type="checkbox" id="chk-anticheat" /><span class="slider"></span></label>
                   </div>
+                  <div class="field">
+                    <div class="field-head"><span>Hiệu ứng chuyển động</span></div>
+                    <select id="sel-anim">
+                      <option value="on">Luôn bật</option>
+                      <option value="system">Theo hệ thống</option>
+                      <option value="off">Tắt</option>
+                    </select>
+                    <div class="hint" id="anim-hint"></div>
+                  </div>
                   <div class="row-toggle">
-                    <span>Hiệu ứng chuyển động</span>
-                    <label class="switch"><input type="checkbox" id="chk-anim" /><span class="slider"></span></label>
+                    <span>Tự động lưu đáp án bài</span>
+                    <label class="switch"><input type="checkbox" id="chk-autosave" /><span class="slider"></span></label>
                   </div>
                   <div class="row-toggle">
                     <span>AI đọc ảnh câu hỏi (Vision)</span>
@@ -2962,7 +3081,12 @@
                 <input type="file" id="inp-restore-file" accept=".json" style="display:none" />
               </div>
               <button class="btn btn-sm" id="btn-clear-cache">🧹 Xóa cache AI (<span id="cache-count">0</span> mục)</button>
-              <div class="hint">File sao lưu có chứa API Key, đừng chia sẻ.</div>
+              <div class="grid-2">
+                <button class="btn btn-sm" id="btn-saved-export">📚 Xuất thư viện</button>
+                <button class="btn btn-sm" id="btn-saved-import">📥 Nhập thư viện</button>
+                <input type="file" id="inp-saved-import" accept=".json" style="display:none" />
+              </div>
+              <div class="hint">File sao lưu cấu hình có chứa API Key, đừng chia sẻ. Xóa cache không xóa bài đã lưu.</div>
             </div>
 
             <div class="card">
@@ -2989,6 +3113,7 @@
     setupGlassEffects();
     setupTabs();
     setupMicroInteractions();
+    setupSavedAndMotionControls();
     setupToggleControls();
     setupAiTabControls();
     setupSettingsControls();
@@ -3074,7 +3199,7 @@
       panel._closeT = null;
       panel.classList.remove('closing');
     }
-    const fancy = state.animEnabled && typeof panel.animate === 'function' && !prefersReducedMotion();
+    const fancy = state.animEnabled && typeof panel.animate === 'function';
     state.expanded = flag;
     if (!flag && fancy && panel.classList.contains('expanded')) {
       // mờ nội dung trước (160 ms) rồi mới co lại, tránh nội dung biến mất đột ngột
@@ -3196,6 +3321,10 @@
     if (t === 'answers') {
       state.answersEnter = true;
       renderAnswersMenu();
+      if (state.ansView === 'saved') {
+        state.savedEnter = true;
+        renderSavedList();
+      }
     }
   }
 
@@ -3235,7 +3364,16 @@
       }
     });
     bindToggle('chk-vision', 'visionEnabled');
-    bindToggle('chk-anim', 'animEnabled', () => applyAnimMode());
+    bindToggle('chk-autosave', 'autoSaveQuiz', (v) => {
+      const other = state.shadow.querySelector('#chk-autosave-main');
+      if (other) other.checked = v;
+      if (v) scheduleSaveQuiz(500);
+    });
+    bindToggle('chk-autosave-main', 'autoSaveQuiz', (v) => {
+      const other = state.shadow.querySelector('#chk-autosave');
+      if (other) other.checked = v;
+      if (v) scheduleSaveQuiz(500);
+    });
     bindToggle('chk-notif', 'notificationsEnabled');
     bindToggle('chk-ghost', 'ghostModeEnabled', () => highlightCorrectAnswers());
 
@@ -3715,6 +3853,7 @@
     else if (Date.now() < state.batchBackoffUntil) note = `⚠ Lô vừa lỗi, thử lại sau ${Math.ceil((state.batchBackoffUntil - Date.now()) / 1000)}s (câu hiện tại vẫn giải lẻ).`;
     else if (state.batchLast) note = `📦 Lô gần nhất: ${state.batchLast.solved}/${state.batchLast.total} câu có đáp án.`;
     set('st-batch', note);
+    set('st-save', state.lastSave ? `💾 Đã lưu ${state.lastSave.n} câu · ${state.lastSave.title}` : '');
 
     const prog = sh.querySelector('#st-progress');
     if (prog) {
@@ -3779,7 +3918,7 @@
       ['chk-ans', 'ansEnabled'], ['chk-ai', 'aiEnabled'], ['chk-batch', 'batchEnabled'],
       ['chk-autofill', 'autoFillEnabled'], ['chk-vision', 'visionEnabled'], ['chk-notif', 'notificationsEnabled'],
       ['chk-ghost', 'ghostModeEnabled'], ['chk-anticheat', 'antiCheatEnabled'], ['chk-fallback', 'autoFallbackApi'],
-      ['chk-anim', 'animEnabled'],
+      ['chk-autosave', 'autoSaveQuiz'], ['chk-autosave-main', 'autoSaveQuiz'],
     ].forEach(([id, key]) => {
       const el = sh.querySelector('#' + id);
       if (el) el.checked = Boolean(state[key]);
@@ -3795,6 +3934,7 @@
     setVal('inp-glass-alpha', String(Math.round(state.glassAlpha * 100)));
     setVal('inp-autofill-delay', String(state.autoFillDelay));
     setVal('inp-batch-size', String(state.batchSize));
+    setVal('sel-anim', state.animMode);
     const gv = sh.querySelector('#glass-alpha-val');
     if (gv) gv.textContent = Math.round(state.glassAlpha * 100) + '%';
     syncDependentControls();
@@ -3829,9 +3969,21 @@
   }
 
   // -------------------- HIỆU ỨNG CHUYỂN ĐỘNG --------------------
+  function computeAnimEnabled() {
+    return state.animMode === 'on' || (state.animMode === 'system' && !prefersReducedMotion());
+  }
+
   function applyAnimMode() {
+    state.animEnabled = computeAnimEnabled();
     state.host?.setAttribute('data-anim', state.animEnabled ? 'on' : 'off');
     document.documentElement.classList.toggle('qk-no-anim', !state.animEnabled);
+    const hint = state.shadow?.querySelector('#anim-hint');
+    if (hint) {
+      if (!prefersReducedMotion()) hint.textContent = '';
+      else if (state.animMode === 'system') hint.textContent = 'Hệ điều hành đang bật "giảm chuyển động" nên hiệu ứng đang tắt.';
+      else if (state.animMode === 'on') hint.textContent = 'Hệ điều hành đang bật "giảm chuyển động", script bỏ qua vì đang ở chế độ Luôn bật.';
+      else hint.textContent = '';
+    }
   }
 
   // Thanh trượt dưới tab đang chọn (instant = đặt ngay không trượt, dùng khi bố cục đổi kích thước)
@@ -3922,6 +4074,543 @@
         }
       });
     });
+  }
+
+  // -------------------- BÀI ĐÃ LƯU --------------------
+  const SAVED_MAX_QUIZZES = 60;
+  const SAVED_MAX_QUESTIONS = 500;
+
+  function fnv1a(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(36);
+  }
+
+  // Dấu vân tay của bài = băm tập các câu hỏi (không phụ thuộc thứ tự), nên cùng một bài ở lần chơi khác vẫn ra cùng mã
+  function quizFingerprint(texts) {
+    const norms = texts.map(normText).filter(Boolean).sort();
+    return norms.length ? 'q' + norms.length + '_' + fnv1a(norms.join('\n')) : '';
+  }
+
+  // Khóa tra cứu theo nội dung; sắp xếp lựa chọn để việc xáo trộn thứ tự không làm trượt
+  function savedKey(qText, options) {
+    return normText(qText) + '||' + (options || []).map(normText).sort().join('|');
+  }
+
+  function normalizeSavedSource(src) {
+    return src === 'game' || src === 'verified' ? src : 'ai';
+  }
+
+  function sanitizeSavedRecord(r) {
+    if (!r || typeof r !== 'object') return null;
+    const id = String(r.id || '');
+    if (!/^[A-Za-z0-9_\-]{1,60}$/.test(id) || id === '__proto__' || id === 'constructor' || id === 'prototype') return null;
+    const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+    const qs = [];
+    (Array.isArray(r.questions) ? r.questions : []).forEach((q) => {
+      if (!q || typeof q !== 'object') return;
+      const text = str(q.text, 1000).trim();
+      const answers = (Array.isArray(q.answers) ? q.answers : []).map((a) => str(a, 500).trim()).filter(Boolean).slice(0, 8);
+      if (!text || answers.length === 0) return;
+      const options = (Array.isArray(q.options) ? q.options : []).map((o) => str(o, 500)).slice(0, 12);
+      qs.push({ text, options, answers, source: normalizeSavedSource(q.source), type: str(q.type, 20) });
+    });
+    if (qs.length === 0) return null;
+    const questions = qs.slice(-SAVED_MAX_QUESTIONS);
+    return {
+      id,
+      title: str(r.title, 120).trim() || 'Bài chưa đặt tên',
+      renamed: r.renamed ? true : undefined,
+      url: str(r.url, 300),
+      savedAt: Number(r.savedAt) || Date.now(),
+      updatedAt: Number(r.updatedAt) || Date.now(),
+      n: questions.length,
+      sig: fnv1a(JSON.stringify(questions)),
+      questions,
+    };
+  }
+
+  function rebuildSavedIndex() {
+    const idx = new Map();
+    const recs = Object.values(state.savedQuizzes).sort((x, y) => (x.updatedAt || 0) - (y.updatedAt || 0)); // cũ -> mới, mới ghi đè
+    for (const rec of recs) {
+      for (const q of rec.questions || []) {
+        if (!q || !q.text || !Array.isArray(q.answers) || q.answers.length === 0) continue;
+        const k = savedKey(q.text, q.options);
+        const s = normalizeSavedSource(q.source);
+        const old = idx.get(k);
+        if (old && isReliableSource(old.s) && !isReliableSource(s)) continue;
+        idx.set(k, { a: q.answers, s });
+      }
+    }
+    state.savedIndex = idx;
+  }
+
+  // Chạy một lần trước khi script bắt đầu: làm sạch dữ liệu đã lưu, dựng chỉ mục, tính trạng thái hiệu ứng
+  function initDerivedState() {
+    const raw = state.savedQuizzes;
+    const clean = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      Object.values(raw).forEach((r) => {
+        const c = sanitizeSavedRecord(r);
+        if (c) clean[c.id] = c;
+      });
+    }
+    state.savedQuizzes = clean;
+    rebuildSavedIndex();
+    state.animEnabled = computeAnimEnabled();
+  }
+
+  function persistSavedSoon() {
+    clearTimeout(state.savedTimer);
+    state.savedTimer = setTimeout(() => {
+      try {
+        GM_setValue('savedQuizzes', state.savedQuizzes);
+      } catch {}
+    }, 600);
+    updateSavedCount();
+  }
+
+  function evictSaved() {
+    const ids = Object.keys(state.savedQuizzes);
+    if (ids.length <= SAVED_MAX_QUIZZES) return;
+    ids.sort((a, b) => (state.savedQuizzes[a].updatedAt || 0) - (state.savedQuizzes[b].updatedAt || 0));
+    for (let i = 0; i < ids.length - SAVED_MAX_QUIZZES; i++) delete state.savedQuizzes[ids[i]];
+  }
+
+  function mergeSavedQuestions(oldQs, newQs) {
+    const merged = new Map();
+    (oldQs || []).forEach((q) => merged.set(savedKey(q.text, q.options), q));
+    (newQs || []).forEach((q) => {
+      const k = savedKey(q.text, q.options);
+      const prev = merged.get(k);
+      if (prev && isReliableSource(prev.source) && !isReliableSource(q.source)) return; // đáp án đáng tin không bị AI ghi đè
+      merged.delete(k);
+      merged.set(k, q);
+    });
+    return Array.from(merged.values()).slice(-SAVED_MAX_QUESTIONS);
+  }
+
+  // Nhận diện bài từ danh sách câu hỏi trong payload. Tên trường chứa tên bài (name/title/info.name) là ĐOÁN,
+  // chưa xác minh với dữ liệu thật; không có thì dùng tiêu đề trang.
+  function noteQuizContext(container, list) {
+    const texts = list.map((q) => stripHtml((q && (q.structure?.query?.text || q.query?.text || q.question || q.text)) || '')).filter(Boolean);
+    if (texts.length < 2) return; // 1 câu lẻ không đủ để nhận diện cả bài
+    const fp = quizFingerprint(texts);
+    if (!fp) return;
+    if (fp !== state.quizId) {
+      state.quizId = fp;
+      state.quizTitle = '';
+    }
+    const c = container || {};
+    const t = stripHtml(c.name || c.title || c.info?.name || c.quiz?.info?.name || c.quiz?.name || '');
+    if (t) state.quizTitle = t.slice(0, 120);
+  }
+
+  function currentQuizMeta() {
+    const id = state.quizId || 'u_' + fnv1a(location.origin + location.pathname);
+    const title = (state.quizTitle || document.title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Bài chưa đặt tên';
+    return { id, title };
+  }
+
+  function saveCurrentQuiz(manual = false) {
+    const { id, title } = currentQuizMeta();
+    const items = [];
+    for (const q of state.questionsMap.values()) {
+      if (!q.text || !q.answers || q.answers.length === 0) continue;
+      if (q.quizId && q.quizId !== id) continue;
+      items.push({
+        text: q.text,
+        options: (q.options || []).slice(0, 12),
+        answers: q.answers.slice(0, 8),
+        source: normalizeSavedSource(q.source),
+        type: String(q.type || '').slice(0, 20),
+      });
+      if (items.length >= SAVED_MAX_QUESTIONS) break;
+    }
+    if (items.length === 0) {
+      if (manual) showToast('Chưa có đáp án nào để lưu', 'warn');
+      return false;
+    }
+
+    const now = Date.now();
+    const old = state.savedQuizzes[id];
+    const questions = mergeSavedQuestions(old && old.questions, items);
+    const sig = fnv1a(JSON.stringify(questions));
+    const effTitle = old && old.renamed ? old.title : title;
+    if (old && old.sig === sig && old.title === effTitle) {
+      state.lastSave = { n: questions.length, title, at: now };
+      updateStatusCard();
+      if (manual) showToast(`Đã lưu ${questions.length} câu (không có thay đổi mới)`, 'ok');
+      return true;
+    }
+
+    state.savedQuizzes[id] = {
+      id,
+      title: old && old.renamed ? old.title : title,
+      renamed: old && old.renamed ? true : undefined,
+      url: location.origin + location.pathname,
+      savedAt: (old && old.savedAt) || now,
+      updatedAt: now,
+      n: questions.length,
+      sig,
+      questions,
+    };
+    evictSaved();
+    persistSavedSoon();
+    rebuildSavedIndex();
+    state.lastSave = { n: questions.length, title: state.savedQuizzes[id] ? state.savedQuizzes[id].title : title, at: now };
+    renderSavedList();
+    updateStatusCard();
+    if (manual) showToast(`Đã lưu ${questions.length} câu của bài "${state.lastSave.title}"`, 'ok');
+    return true;
+  }
+
+  function scheduleSaveQuiz(delay = 2000) {
+    if (!state.autoSaveQuiz) return;
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(() => saveCurrentQuiz(false), delay);
+  }
+
+  // Đáp án bị trang báo sai thì gỡ khỏi mọi bài đã lưu để lần sau không dùng lại
+  function savedRemoveAnswer(qText, options, wrongText) {
+    if (!qText) return;
+    const k = savedKey(qText, options);
+    const nw = normText(wrongText);
+    let touched = false;
+    Object.values(state.savedQuizzes).forEach((rec) => {
+      const qs = rec.questions || [];
+      let recTouched = false;
+      for (let i = qs.length - 1; i >= 0; i--) {
+        const q = qs[i];
+        if (savedKey(q.text, q.options) !== k) continue;
+        const left = (q.answers || []).filter((a) => normText(a) !== nw);
+        if (left.length === (q.answers || []).length) continue;
+        recTouched = true;
+        if (left.length) q.answers = left;
+        else qs.splice(i, 1);
+      }
+      if (recTouched) {
+        rec.n = qs.length;
+        rec.sig = fnv1a(JSON.stringify(qs));
+        touched = true;
+      }
+    });
+    if (touched) {
+      persistSavedSoon();
+      rebuildSavedIndex();
+      renderSavedList();
+    }
+  }
+
+  // Nạp các câu của một bài đã lưu vào phiên hiện tại (để xem và đánh dấu ngay)
+  function loadSavedQuiz(id) {
+    const rec = state.savedQuizzes[id];
+    if (!rec) return;
+    const have = new Set(Array.from(state.questionsMap.values()).map((e) => e.norm || normText(e.text)));
+    let added = 0;
+    (rec.questions || []).forEach((q) => {
+      const nq = normText(q.text);
+      if (!nq || have.has(nq)) return;
+      const key = 'txt_' + nq.slice(0, 60);
+      state.questionsMap.set(key, {
+        id: key,
+        text: q.text,
+        norm: nq,
+        type: q.type || 'MCQ',
+        options: q.options || [],
+        hasImageOpts: false,
+        answers: q.answers.slice(),
+        source: normalizeSavedSource(q.source),
+        imageUrl: '',
+        quizId: rec.id,
+      });
+      state.solvedLockKeys.add(key);
+      have.add(nq);
+      added++;
+    });
+    state.mapVersion++;
+    renderAnswersMenu();
+    highlightCorrectAnswers();
+    updateStatusCard();
+    showToast(added ? `Đã nạp ${added} câu từ "${rec.title}"` : 'Các câu của bài này đã có trong phiên', added ? 'ok' : 'info');
+  }
+
+  function downloadText(name, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function exportSavedQuiz(id, format) {
+    const rec = state.savedQuizzes[id];
+    if (!rec) return;
+    const safe = rec.title.replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'quiz';
+    if (format === 'json') {
+      downloadText(`${safe}.json`, JSON.stringify(rec, null, 2), 'application/json');
+    } else {
+      const txt = rec.questions.map((q, i) => `Câu ${i + 1}: ${q.text}\nĐáp án: ${q.answers.join(' | ')}`).join('\n\n');
+      downloadText(`${safe}.txt`, txt, 'text/plain;charset=utf-8');
+    }
+    showToast(`Đã xuất ${rec.questions.length} câu (.${format.toUpperCase()})`, 'ok');
+  }
+
+  function exportSavedLibrary() {
+    const n = Object.keys(state.savedQuizzes).length;
+    if (!n) {
+      showToast('Chưa có bài nào được lưu', 'warn');
+      return;
+    }
+    downloadText(
+      'wayground_saved_quizzes.json',
+      JSON.stringify({ _app: 'wayground-helper-library', _version: '1.2.7', savedQuizzes: state.savedQuizzes }, null, 2),
+      'application/json'
+    );
+    showToast(`Đã xuất ${n} bài đã lưu`, 'ok');
+  }
+
+  function importSavedLibrary(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result || '{}'));
+        let recs = [];
+        if (Array.isArray(data)) recs = data;
+        else if (data && typeof data === 'object' && data.savedQuizzes && typeof data.savedQuizzes === 'object') recs = Object.values(data.savedQuizzes);
+        else if (data && typeof data === 'object' && Array.isArray(data.questions)) recs = [data];
+        let count = 0;
+        recs.forEach((r) => {
+          const c = sanitizeSavedRecord(r);
+          if (!c) return;
+          const old = state.savedQuizzes[c.id];
+          if (old) {
+            const qs = mergeSavedQuestions(old.questions, c.questions);
+            state.savedQuizzes[c.id] = {
+              ...old,
+              updatedAt: Math.max(old.updatedAt || 0, c.updatedAt),
+              n: qs.length,
+              sig: fnv1a(JSON.stringify(qs)),
+              questions: qs,
+            };
+          } else {
+            state.savedQuizzes[c.id] = c;
+          }
+          count++;
+        });
+        if (!count) throw new Error('empty');
+        evictSaved();
+        persistSavedSoon();
+        rebuildSavedIndex();
+        renderSavedList();
+        highlightCorrectAnswers();
+        showToast(`Đã nhập ${count} bài vào thư viện`, 'ok');
+      } catch {
+        showToast('File thư viện không hợp lệ', 'err');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function deleteSavedQuiz(id) {
+    const rec = state.savedQuizzes[id];
+    if (!rec) return;
+    delete state.savedQuizzes[id];
+    persistSavedSoon();
+    rebuildSavedIndex();
+    renderSavedList();
+    highlightCorrectAnswers();
+    showToast(`Đã xóa bài "${rec.title}"`, 'ok');
+  }
+
+  function updateSavedCount() {
+    const el = state.shadow?.querySelector('#saved-count');
+    if (el) el.textContent = '(' + Object.keys(state.savedQuizzes).length + ')';
+  }
+
+  function renderSavedList() {
+    updateSavedCount();
+    const listEl = state.shadow?.querySelector('#saved-list');
+    if (!listEl) return;
+    if (state.ansView !== 'saved' || state.activeTab !== 'answers') {
+      state.savedDirty = true; // vẽ lại khi người dùng mở
+      return;
+    }
+    state.savedDirty = false;
+    listEl.classList.toggle('enter', state.savedEnter && state.animEnabled);
+    state.savedEnter = false;
+    listEl.innerHTML = '';
+
+    const recs = Object.values(state.savedQuizzes).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    if (recs.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'font-size:12px;color:rgba(255,255,255,0.6);text-align:center;padding:16px;line-height:1.5';
+      empty.textContent = 'Chưa có bài nào được lưu. Bật "Tự động lưu đáp án bài" hoặc bấm 💾 Lưu ở mục "Bài này".';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    const fmt = (ts) => {
+      try {
+        return new Date(ts).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+      } catch {
+        return '';
+      }
+    };
+    const mk = (tag, cls, text) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+
+    recs.forEach((rec, idx) => {
+      const item = mk('div', 'saved-item');
+      item.style.setProperty('--i', String(Math.min(idx, 12)));
+
+      const head = mk('div', 'saved-head');
+      const titles = mk('div');
+      titles.appendChild(mk('div', 'saved-title', rec.title));
+      titles.appendChild(mk('div', 'saved-meta', `${rec.n} câu · ${fmt(rec.updatedAt)}`));
+      head.appendChild(titles);
+      head.appendChild(mk('span', 'saved-caret', '▾'));
+      item.appendChild(head);
+
+      const detail = mk('div', 'saved-detail');
+      detail.style.display = 'none';
+      head.addEventListener('click', () => {
+        const open = detail.style.display === 'none';
+        detail.style.display = open ? 'flex' : 'none';
+        item.classList.toggle('open', open);
+        if (open && !detail.firstChild) {
+          rec.questions.slice(0, 200).forEach((q, i) => {
+            const row = mk('div', 'ans-item');
+            row.appendChild(mk('div', 'ans-q', `${i + 1}. ${q.text}`));
+            q.answers.forEach((a) => {
+              const pill = mk('span', 'ans-pill', a);
+              pill.title = 'Click để copy';
+              pill.addEventListener('click', () => {
+                navigator.clipboard?.writeText(a).catch(() => {});
+                showToast('Đã copy đáp án!', 'ok');
+              });
+              row.appendChild(pill);
+            });
+            row.appendChild(mk('span', 'src-tag ' + (isReliableSource(q.source) ? 'src-reliable' : 'src-ai'), SOURCE_LABEL[q.source] || ''));
+            detail.appendChild(row);
+          });
+        }
+      });
+
+      const actions = mk('div', 'saved-actions');
+      const btn = (label, fn, title) => {
+        const b = mk('button', 'btn btn-sm', label);
+        if (title) b.title = title;
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          fn(b);
+        });
+        actions.appendChild(b);
+        return b;
+      };
+      btn('📥 Nạp', () => loadSavedQuiz(rec.id), 'Nạp các câu này vào phiên hiện tại');
+      btn('⬇ .TXT', () => exportSavedQuiz(rec.id, 'txt'));
+      btn('⬇ .JSON', () => exportSavedQuiz(rec.id, 'json'));
+      btn('✎', () => {
+        const name = typeof prompt === 'function' ? prompt('Tên bài:', rec.title) : null;
+        if (name === null || !String(name).trim()) return;
+        rec.title = String(name).trim().slice(0, 120);
+        rec.renamed = true;
+        persistSavedSoon();
+        renderSavedList();
+      }, 'Đổi tên bài');
+      let armed = false;
+      let timer = null;
+      btn('🗑', (b) => {
+        if (!armed) {
+          armed = true;
+          b.textContent = 'Bấm lại để xóa';
+          b.classList.add('danger');
+          timer = setTimeout(() => {
+            armed = false;
+            b.textContent = '🗑';
+            b.classList.remove('danger');
+          }, 3000);
+          return;
+        }
+        clearTimeout(timer);
+        deleteSavedQuiz(rec.id);
+      }, 'Xóa bài này khỏi thư viện');
+
+      item.appendChild(actions);
+      item.appendChild(detail);
+      listEl.appendChild(item);
+    });
+  }
+
+  function setAnsView(view) {
+    state.ansView = view === 'saved' ? 'saved' : 'current';
+    const sh = state.shadow;
+    if (!sh) return;
+    sh.querySelectorAll('#ans-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-view') === state.ansView));
+    const cur = sh.querySelector('#ans-view-current');
+    const sv = sh.querySelector('#ans-view-saved');
+    if (cur) cur.style.display = state.ansView === 'current' ? '' : 'none';
+    if (sv) sv.style.display = state.ansView === 'saved' ? '' : 'none';
+    if (state.ansView === 'saved') {
+      state.savedEnter = true;
+      renderSavedList();
+    } else {
+      state.answersEnter = true;
+      renderAnswersMenu();
+    }
+  }
+
+  function setupSavedAndMotionControls() {
+    const sh = state.shadow;
+    if (!sh) return;
+    const on = (id, fn) => sh.querySelector('#' + id)?.addEventListener('click', fn);
+
+    sh.querySelectorAll('#ans-seg .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => setAnsView(b.getAttribute('data-view')));
+    });
+    on('btn-save-quiz', () => saveCurrentQuiz(true));
+    on('btn-saved-export', exportSavedLibrary);
+    const fileInp = sh.querySelector('#inp-saved-import');
+    on('btn-saved-import', () => fileInp && fileInp.click());
+    fileInp?.addEventListener('change', () => {
+      importSavedLibrary(fileInp.files?.[0]);
+      fileInp.value = '';
+    });
+
+    // chế độ hiệu ứng
+    const sel = sh.querySelector('#sel-anim');
+    if (sel) {
+      sel.value = state.animMode;
+      sel.addEventListener('change', () => {
+        state.animMode = ['on', 'off', 'system'].includes(sel.value) ? sel.value : 'on';
+        GM_setValue('animMode', state.animMode);
+        applyAnimMode();
+        showToast(state.animMode === 'off' ? 'Đã tắt hiệu ứng chuyển động' : 'Đã bật hiệu ứng chuyển động', 'info');
+      });
+    }
+    try {
+      const mq = win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)');
+      if (mq && mq.addEventListener) mq.addEventListener('change', applyAnimMode);
+    } catch {}
+
+    // rời trang: lưu nốt phần đang chờ
+    win.addEventListener('pagehide', () => {
+      if (state.autoSaveQuiz) saveCurrentQuiz(false);
+    });
+
+    updateSavedCount();
+    applyAnimMode();
   }
 
   // -------------------- GLASS: điểm sáng bám theo con trỏ --------------------
@@ -4086,7 +4775,9 @@
     const qKey = getCurrentQuestionId() || 'txt_' + normText(dom.text).slice(0, 60);
     if (qKey !== state.lastQuestionKey) {
       state.lastQuestionKey = qKey;
-      state.autoFillDoneKey = '';
+      // chỉ xóa dấu "đã điền" nếu nó thuộc câu khác; nếu câu này vừa được điền (đáp án có sẵn từ game/bài đã lưu)
+      // thì giữ lại, tránh bấm lần hai khi lần quan sát DOM đầu tiên chạy sau
+      if (state.autoFillDoneKey !== qKey) state.autoFillDoneKey = '';
       state.lastFeedbackShown = false;
       clearAllAnswerMarks();
       captureColorBaseline(dom, qKey);
@@ -4163,6 +4854,8 @@
     setTimeout(onQuestionChangedOrUpdated, 800);
     setTimeout(() => scheduleBatchSolve(0), 2500);
   }
+
+  initDerivedState();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', startQuizSolver);
