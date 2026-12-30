@@ -23,7 +23,7 @@
 // @connect      cf.quizizz.com
 // @connect      media.quizizz.com
 // @connect      *
-// @require      https://raw.githubusercontent.com/khoitqth09988-netizen/Wayground/refs/heads/main/Script.js
-// @updateURL    https://raw.githubusercontent.com/khoitqth09988-netizen/Wayground/refs/heads/main/Script.js
-// @downloadURL  https://raw.githubusercontent.com/khoitqth09988-netizen/Wayground/refs/heads/main/Script.js
+// @require      https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js
+// @updateURL    https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js
+// @downloadURL  https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js
 // ==/UserScript==
