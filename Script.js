@@ -68,7 +68,7 @@
     },
     gemini: {
       label: 'Google Gemini (Free)',
-      defaultModel: 'gemini-2.5-flash-lite',
+      defaultModel: 'gemini-3.5-flash-lite',
       modelsEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
       keyGuideUrl: 'https://aistudio.google.com/apikey',
       keyGuideText: 'Lấy Key Gemini ↗',
