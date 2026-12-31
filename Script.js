@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wayground & Quizizz Helper
 // @namespace    https://github.com/khoitqth09988-netizen/Wayground/edit/main/Script.js
-// @version      1.2.7
+// @version      1.2.8
 // @description  công cụ hỗ trợ làm wayground
 // @author       quangkhoi (Project Edit by quangkhoi)
 // @match        *://*.wayground.com/*
@@ -11,6 +11,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        GM_deleteValue
 // @connect      generativelanguage.googleapis.com
 // @connect      api.groq.com
 // @connect      openrouter.ai
@@ -31,7 +32,7 @@
 
   const DEFAULT_LOGO_URL = 'https://cdn11.dienmaycholon.vn/filewebdmclnew/public/userupload/files/Image%20FP_2024/hinh-anime-2.jpg';
   const SCRIPT_TITLE = 'Wayground Helper';
-  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.7';
+  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.8';
 
   const PROVIDER_CONFIG = {
     groq: {
@@ -149,6 +150,7 @@
     batchSize: Math.round(Math.min(40, Math.max(5, Number(getStoredVal('batchSize', 20)) || 20))),
 
     logoUrl: getStoredVal('logoUrl', DEFAULT_LOGO_URL) || DEFAULT_LOGO_URL,
+    bgUrl: getStoredVal('bgUrl', '') || '',
     answerColor: getStoredVal('answerColor', '#22c55e') || '#22c55e',
     uiAccentColor: getStoredVal('uiAccentColor', '#ef4444') || '#ef4444',
     uiBgColor: getStoredVal('uiBgColor', '#0f172a') || '#0f172a',
@@ -197,8 +199,18 @@
     answersDirty: false,
     answersEnter: false,
 
-    savedQuizzes: getStoredVal('savedQuizzes', {}), // id -> { id, title, url, savedAt, updatedAt, n, sig, questions[] }
-    savedIndex: new Map(),        // savedKey(câu, lựa chọn) -> { a: đáp án, s: nguồn }
+    savedQuizzes: {},             // id -> { id, title, renamed?, url, savedAt, updatedAt, n, questions[] } (nạp ở initDerivedState)
+    savedRefs: new Map(),         // savedKey(câu, lựa chọn) -> [{ id, q }]: chỉ mục tra cứu và sửa đáp án tại chỗ
+    savedDirtyIds: new Set(),     // bài cần ghi lại
+    savedDeletedIds: new Set(),
+    savedPending: false,
+    savePending: false,
+    cacheDirty: false,
+    apiUsage: getStoredVal('apiUsage', {}), // keyId -> { n: tổng, day, c: hôm nay, e429, last }
+    usageTimer: null,
+    usageWrite: false,
+    usagePending: false,
+    usageDirty: false,
     quizId: '',                   // nhận diện bài hiện tại (dấu vân tay các câu hỏi trong payload)
     quizTitle: '',
     saveTimer: null,
@@ -708,7 +720,7 @@
     }
     // Đáp án đã bị trang báo sai thì không được nằm lại trong cache cho lần sau
     cacheRemoveAnswer((q && q.text) || dom.text, q && q.options && q.options.length ? q.options : dom.options, wrongText);
-    savedRemoveAnswer((q && q.text) || dom.text, q && q.options && q.options.length ? q.options : dom.options, wrongText);
+    savedNoteWrong((q && q.text) || dom.text, q && q.options && q.options.length ? q.options : dom.options, wrongText, (q && q.type) || dom.type);
 
     getOptionElements().forEach((el) => {
       if (normText(extractTextWithLatex(el)) === normText(wrongText)) {
@@ -728,6 +740,7 @@
       q = {
         id: qKey,
         text: dom.text,
+        norm: normText(dom.text),
         type: dom.type,
         options: dom.options,
         answers: [],
@@ -736,18 +749,27 @@
       };
       state.questionsMap.set(qKey, q);
     }
+    // Hàm này bị gọi lại mỗi lần DOM đổi khi màn hình kết quả còn hiện: không làm gì nếu không có gì mới
+    const unchanged =
+      q.source === 'verified' &&
+      Array.isArray(q.answers) &&
+      q.answers.length === verifiedList.length &&
+      q.answers.every((a, i) => normText(a) === normText(verifiedList[i]));
+    if (unchanged) return;
+
     q.answers = verifiedList;
     q.source = 'verified';
     state.solvedLockKeys.add(qKey);
     if (q.text) {
-      const txtKey = 'txt_' + normText(q.text).slice(0, 60);
-      state.solvedLockKeys.add(txtKey);
+      state.solvedLockKeys.add('txt_' + normText(q.text).slice(0, 60));
       cacheSaveAnswer(q.text, q.options, verifiedList, 'verified');
+      // Sửa ngay bản đã lưu (kể cả khi tắt tự động lưu): đáp án đúng thay cho đáp án sai, bỏ khỏi danh sách "sai"
+      savedApplyVerified(q.text, q.options, verifiedList, q.type);
     }
     clearAllAnswerMarks();
     highlightCorrectAnswers();
     renderAnswersMenu();
-    scheduleSaveQuiz();
+    scheduleSaveQuiz(0);
   }
 
   function isElementColorLike(el, targetHue) {
@@ -816,7 +838,7 @@
     }
 
     if (wrongFound.length > 0) {
-      const wrongSet = state.wrongAnswersMap.get(qKey) || new Set();
+      const wrongSet = knownWrongSet(qKey, dom.text, dom.options);
       const remaining = dom.options.filter((o) => !wrongSet.has(normText(o)));
       if (remaining.length === 1) {
         updateQuestionWithVerifiedAnswer(qKey, remaining);
@@ -925,7 +947,7 @@
       return;
     }
 
-    const wrongSet = state.wrongAnswersMap.get(q.id) || new Set();
+    const wrongSet = knownWrongSet(q.id, q.text || dom.text, q.options && q.options.length ? q.options : dom.options);
     const validAnswers = q.answers.filter((a) => !wrongSet.has(normText(a)));
     if (validAnswers.length === 0) {
       syncMarks([]);
@@ -983,9 +1005,25 @@
     return null;
   }
 
-  // Tra đáp án đã biết: cache AI trước, rồi tới thư viện bài đã lưu (khớp theo nội dung, không phụ thuộc thứ tự lựa chọn)
+  // Tra đáp án đã biết: bài đã lưu (đáng tin thì ưu tiên) -> cache AI. Đáp án đã biết là SAI bị loại;
+  // nếu chỉ còn đúng một lựa chọn chưa bị báo sai (câu một đáp án) thì suy ra đáp án bằng loại trừ.
   function cacheEntry(qText, options) {
-    return cacheOwnEntry(qText, options) || state.savedIndex.get(savedKey(qText, options)) || null;
+    const key = savedKey(qText, options);
+    const sv = savedLookup(key);
+    const own = cacheOwnEntry(qText, options);
+    let entry = sv && isReliableSource(sv.s) ? sv : own || sv;
+    const wi = savedWrongInfo(key);
+    if (wi) {
+      if (entry) {
+        const left = entry.a.filter((a) => !wi.set.has(normText(a)));
+        entry = left.length === 0 ? null : left.length === entry.a.length ? entry : { a: left, s: entry.s };
+      }
+      if (!entry && !wi.multi && options && options.length >= 2) {
+        const remaining = options.filter((o) => !wi.set.has(normText(o)));
+        if (remaining.length === 1) entry = { a: remaining, s: 'verified' };
+      }
+    }
+    return entry;
   }
 
   function cacheSourceOf(entry) {
@@ -998,13 +1036,21 @@
   }
 
   // Ghi xuống GM storage trễ 600 ms để một lô nhiều câu chỉ tốn một lần ghi
-  function cachePersistSoon() {
+  function flushCache() {
     clearTimeout(state.cacheTimer);
-    state.cacheTimer = setTimeout(() => {
-      try {
-        GM_setValue('aiGlobalCache', state.aiCache);
-      } catch {}
-    }, 600);
+    state.cacheTimer = null;
+    if (!state.cacheDirty) return;
+    state.cacheDirty = false;
+    try {
+      GM_setValue('aiGlobalCache', state.aiCache);
+    } catch {}
+  }
+
+  // Ghi xuống GM storage trễ 600 ms để một lô nhiều câu chỉ tốn một lần ghi
+  function cachePersistSoon() {
+    state.cacheDirty = true;
+    clearTimeout(state.cacheTimer);
+    state.cacheTimer = setTimeout(flushCache, 600);
     updateCacheCount();
   }
 
@@ -1220,6 +1266,7 @@
         try {
           setAiIndicatorColor('working', `Đang gọi ${prof.provider}...`);
           state.stats.requests++;
+          recordKeyUse(key);
           updateStatusCard();
           const answer = await callSingleProviderKey(prof.provider, model, key, promptText, imageB64, isExplain, maxOut);
           if (answer) {
@@ -1229,6 +1276,7 @@
         } catch (err) {
           if (err && err.code === 429) {
             state.keyCooldowns.set(key, Date.now() + 60000);
+            recordKey429(key);
             setAiIndicatorColor('warn', `429 Rate Limit (${prof.provider}), đang đổi key...`);
             lastErr = err.msg;
             if (!state.autoFallbackApi) break;
@@ -1344,10 +1392,14 @@
       'Bạn làm bài trắc nghiệm. Với mỗi câu dưới đây hãy chọn đáp án đúng nhất.\n' +
       'Chỉ trả về MỘT mảng JSON, không giải thích, không markdown. Mỗi phần tử có dạng {"n":<số câu>,"a":[...]}.\n' +
       '- Câu có lựa chọn: "a" là danh sách chữ cái đáp án đúng, ví dụ ["B"]. Câu chọn nhiều đáp án thì liệt kê nhiều chữ cái.\n' +
+      '- Lựa chọn có ghi [ĐÃ SAI - BỎ QUA] chắc chắn không phải đáp án, đừng chọn.\n' +
       '- Câu không có lựa chọn (điền chỗ trống): "a" là ["đáp án ngắn gọn"].\n\n';
     const body = chunk
       .map((q, i) => {
-        const opts = (q.options || []).map((o, j) => `${BATCH_LETTERS[j] || j + 1}. ${o}`).join('\n');
+        const wrong = knownWrongSet(q.id, q.text, q.options);
+        const opts = (q.options || [])
+          .map((o, j) => `${BATCH_LETTERS[j] || j + 1}. ${o}${wrong.has(normText(o)) ? ' [ĐÃ SAI - BỎ QUA]' : ''}`)
+          .join('\n');
         const multi = /MSQ|MULTI/.test(q.type || '') ? ' (chọn nhiều đáp án)' : '';
         return `Câu ${i + 1}${multi}: ${q.text}\n${opts || '(không có lựa chọn)'}`;
       })
@@ -1456,7 +1508,8 @@
         chunk.forEach((q, j) => {
           const raw = map.get(j + 1);
           if (!raw) return;
-          const answers = resolveBatchAnswers(q, raw);
+          const wrongNow = knownWrongSet(q.id, q.text, q.options);
+          const answers = resolveBatchAnswers(q, raw).filter((a) => !wrongNow.has(normText(a)));
           if (answers.length === 0) return;
           q.answers = answers;
           q.source = 'ai-batch';
@@ -1540,7 +1593,7 @@
     state.inFlightAiKeys.add(qKey);
 
     try {
-      const wrongSet = state.wrongAnswersMap.get(qKey) || new Set();
+      const wrongSet = knownWrongSet(qKey, dom.text, dom.options);
       const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
       const optLines = dom.options
         .map((o, idx) => `${letters[idx] || idx + 1}. ${o}${wrongSet.has(normText(o)) ? ' [ĐÃ SAI - BỎ QUA]' : ''}`)
@@ -1552,7 +1605,7 @@
           : `Trả lời ngắn gọn chính xác phần điền vào chỗ trống (chỉ xuất đáp án):\nCâu hỏi: ${dom.text}`;
 
       const reply = await callAiProvider(prompt, dom.imageUrl, false);
-      const parsed = parseAiChoiceToAnswers(reply, dom.options, dom.type);
+      const parsed = parseAiChoiceToAnswers(reply, dom.options, dom.type).filter((a) => !wrongSet.has(normText(a)));
 
       if (parsed.length > 0) {
         const entry = existing || {
@@ -1707,8 +1760,9 @@
   function backupConfig() {
     const data = {
       _app: 'wayground-helper',
-      _version: '1.2.7',
+      _version: '1.2.8',
       logoUrl: state.logoUrl,
+      bgUrl: state.bgUrl,
       answerColor: state.answerColor,
       uiAccentColor: state.uiAccentColor,
       uiBgColor: state.uiBgColor,
@@ -1751,7 +1805,8 @@
         };
         const isColor = (v) => typeof v === 'string' && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v);
 
-        if (typeof cfg.logoUrl === 'string' && cfg.logoUrl) setVal('logoUrl', cfg.logoUrl);
+        if (typeof cfg.logoUrl === 'string' && safeImageUrl(cfg.logoUrl)) setVal('logoUrl', safeImageUrl(cfg.logoUrl));
+        if (typeof cfg.bgUrl === 'string') setVal('bgUrl', safeImageUrl(cfg.bgUrl));
         ['answerColor', 'uiAccentColor', 'uiBgColor'].forEach((k) => {
           if (isColor(cfg[k])) setVal(k, cfg[k]);
         });
@@ -1789,6 +1844,7 @@
 
         applyThemeVariables();
         loadLogoImage();
+        applyBackground();
         renderAiProfileFields();
         syncControlsFromState();
         updateStatusCard();
@@ -1884,7 +1940,8 @@
           border: 1px solid var(--glass-edge);
           background:
             radial-gradient(120% 90% at 0% 0%, var(--ui-accent-soft), transparent 55%),
-            linear-gradient(160deg, var(--ui-bg-top), var(--ui-bg-bottom));
+            linear-gradient(160deg, var(--ui-bg-top), var(--ui-bg-bottom)),
+            var(--ui-bg-layer, none);
           backdrop-filter: blur(26px) saturate(180%) brightness(0.96);
           -webkit-backdrop-filter: blur(26px) saturate(180%) brightness(0.96);
           box-shadow:
@@ -2818,6 +2875,24 @@
           animation-delay: calc(var(--i, 0) * 22ms);
         }
 
+        /* ===== thống kê API key ===== */
+        .usage-list { display: flex; flex-direction: column; gap: 6px; }
+        .usage-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 4px 8px;
+          font-size: 11px;
+          background: rgba(0, 0, 0, 0.20);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          border-radius: 10px;
+          padding: 6px 8px;
+        }
+        .usage-name { font-weight: 700; white-space: nowrap; }
+        .usage-nums { color: rgba(255, 255, 255, 0.82); }
+        .usage-cool { color: #fcd34d; font-weight: 700; }
+
         /* trình duyệt không hỗ trợ backdrop-filter: nền đặc hơn để vẫn đọc được */
         @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
           .panel, .ghost-bar, .toast { background: rgba(15, 23, 42, 0.92); }
@@ -2875,7 +2950,7 @@
               <div class="stat-grid">
                 <div class="stat"><div class="stat-label">Câu này</div><div class="stat-val src-none" id="st-src">—</div></div>
                 <div class="stat"><div class="stat-label">Đã có đáp án</div><div class="stat-val" id="st-solved">0/0</div></div>
-                <div class="stat"><div class="stat-label">Request AI</div><div class="stat-val" id="st-req">0</div></div>
+                <div class="stat" title="Phiên này / hôm nay (mọi key)"><div class="stat-label">Request AI</div><div class="stat-val" id="st-req">0</div></div>
               </div>
               <div class="status-note" id="st-ans"></div>
               <div class="status-note" id="st-batch"></div>
@@ -3002,6 +3077,15 @@
               <button class="btn" id="btn-test-api">🔌 Test API</button>
             </div>
             <div id="api-status-banner">Sẵn sàng kiểm tra API</div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>Thống kê API Key</span>
+                <button class="btn btn-sm" id="btn-usage-reset">Đặt lại</button>
+              </div>
+              <div class="usage-list" id="usage-list"></div>
+              <div class="hint">Đếm mỗi lần script gửi yêu cầu bằng key đó (kể cả lần bị 429). Key không được lưu lại, chỉ lưu mã băm; bốn ký tự cuối chỉ hiện trên màn hình.</div>
+            </div>
           </div>
 
           <!-- TAB CÀI ĐẶT -->
@@ -3031,7 +3115,17 @@
                 <div class="flex-row">
                   <input type="text" id="inp-logo-url" placeholder="https://..." />
                   <button class="btn btn-sm" id="btn-apply-logo">Lưu</button>
+                  <button class="btn btn-sm" id="btn-reset-logo" title="Về logo mặc định">Mặc định</button>
                 </div>
+              </div>
+              <div class="field">
+                <div class="field-head"><span>Ảnh nền (link ảnh, để trống = không dùng)</span></div>
+                <div class="flex-row">
+                  <input type="text" id="inp-bg-url" placeholder="https://..." />
+                  <button class="btn btn-sm" id="btn-apply-bg">Lưu</button>
+                  <button class="btn btn-sm" id="btn-clear-bg" title="Bỏ ảnh nền">Xóa</button>
+                </div>
+                <div class="hint">Ảnh nằm dưới lớp kính; chỉnh "Độ đục kính" để chữ dễ đọc. Chỉ nhận link http, https hoặc data:image.</div>
               </div>
             </div>
 
@@ -3122,19 +3216,92 @@
     setAiIndicatorColor(state.aiStatus, state.aiStatusMsg);
   }
 
+  // Chỉ nhận http(s) hoặc data:image/..., để link lạ (javascript:, file:...) không bao giờ được dùng
+  function safeImageUrl(url) {
+    const u = String(url || '').trim();
+    if (!u) return '';
+    if (/^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,]/i.test(u)) return u.length <= 4000000 ? u : '';
+    try {
+      const p = new URL(u);
+      return p.protocol === 'http:' || p.protocol === 'https:' ? p.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function canLoadImage(src) {
+    return new Promise((resolve) => {
+      const im = new Image();
+      const timer = setTimeout(() => resolve(false), 8000);
+      im.onload = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      im.onerror = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      im.src = src;
+    });
+  }
+
+  // Trả về nguồn ảnh dùng được: nạp trực tiếp nếu trang cho phép, nếu không (CSP chặn máy chủ lạ)
+  // thì tải bằng GM_xmlhttpRequest rồi nhúng dạng data:
+  async function resolveImageSrc(url) {
+    if (!url) return '';
+    if (url.startsWith('data:image/')) return url;
+    if (await canLoadImage(url)) return url;
+    const b = await fetchImageAsBase64(url);
+    return b && b.data && /^image\//.test(b.mime || '') && b.data.length < 4000000 ? `data:${b.mime};base64,${b.data}` : '';
+  }
+
+  function cssUrl(src) {
+    return 'url("' + String(src).replace(/["\\\n\r]/g, (c) => encodeURIComponent(c)) + '")';
+  }
+
+  let bgToken = 0;
+  // Áp ảnh nền cho panel (nằm dưới lớp kính; độ đục kính chỉnh ở "Độ đục kính"). Trả về true nếu áp được.
+  async function applyBackground() {
+    const token = ++bgToken;
+    const host = state.host;
+    if (!host) return false;
+    if (!state.bgUrl) {
+      host.style.removeProperty('--ui-bg-layer');
+      return true;
+    }
+    const src = await resolveImageSrc(state.bgUrl);
+    if (token !== bgToken) return false;
+    if (!src) {
+      host.style.removeProperty('--ui-bg-layer');
+      return false;
+    }
+    host.style.setProperty('--ui-bg-layer', cssUrl(src) + ' center / cover no-repeat');
+    return true;
+  }
+
   function loadLogoImage() {
     const img = state.shadow?.querySelector('#logo-img');
     const fb = state.shadow?.querySelector('#logo-fallback');
     if (!img || !fb) return;
-    img.onerror = () => {
-      img.style.display = 'none';
-      fb.style.display = 'inline';
-    };
+    const url = safeImageUrl(state.logoUrl) || DEFAULT_LOGO_URL;
+    let triedGm = false;
     img.onload = () => {
       img.style.display = 'block';
       fb.style.display = 'none';
     };
-    img.src = state.logoUrl || DEFAULT_LOGO_URL;
+    img.onerror = async () => {
+      if (!triedGm && !url.startsWith('data:')) {
+        triedGm = true;
+        const b = await fetchImageAsBase64(url);
+        if (b && b.data && /^image\//.test(b.mime || '') && b.data.length < 4000000 && img.isConnected) {
+          img.src = `data:${b.mime};base64,${b.data}`;
+          return;
+        }
+      }
+      img.style.display = 'none';
+      fb.style.display = 'inline';
+    };
+    img.src = url;
   }
 
   function clampPosition(x, y) {
@@ -3318,6 +3485,7 @@
     state.shadow.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === t));
     state.shadow.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + t));
     updateTabIndicator(false);
+    if (t === 'ai') renderUsageCard();
     if (t === 'answers') {
       state.answersEnter = true;
       renderAnswersMenu();
@@ -3590,6 +3758,8 @@
       GM_setValue('activeApiId', state.activeApiId);
       renderAiProfileFields();
       showToast('Đã lưu hồ sơ AI!', 'ok');
+      updateStatusCard();
+      renderUsageCard();
     });
 
     state.shadow.querySelector('#btn-test-api').addEventListener('click', () => {
@@ -3628,10 +3798,59 @@
     });
 
     sh.querySelector('#btn-apply-logo').addEventListener('click', () => {
-      state.logoUrl = logo.value.trim() || DEFAULT_LOGO_URL;
+      const raw = logo.value.trim();
+      const url = raw ? safeImageUrl(raw) : DEFAULT_LOGO_URL;
+      if (!url) {
+        showToast('Link logo không hợp lệ (chỉ nhận http, https hoặc data:image)', 'err');
+        return;
+      }
+      state.logoUrl = url;
       GM_setValue('logoUrl', state.logoUrl);
       loadLogoImage();
       showToast('Đã cập nhật logo!', 'ok');
+    });
+    sh.querySelector('#btn-reset-logo').addEventListener('click', () => {
+      state.logoUrl = DEFAULT_LOGO_URL;
+      GM_setValue('logoUrl', state.logoUrl);
+      logo.value = state.logoUrl;
+      loadLogoImage();
+      showToast('Đã về logo mặc định', 'ok');
+    });
+
+    const bgInp = sh.querySelector('#inp-bg-url');
+    sh.querySelector('#btn-apply-bg').addEventListener('click', async () => {
+      const raw = bgInp.value.trim();
+      if (!raw) {
+        state.bgUrl = '';
+        GM_setValue('bgUrl', '');
+        applyBackground();
+        showToast('Đã bỏ ảnh nền', 'ok');
+        return;
+      }
+      const url = safeImageUrl(raw);
+      if (!url) {
+        showToast('Link ảnh không hợp lệ (chỉ nhận http, https hoặc data:image)', 'err');
+        return;
+      }
+      showToast('Đang tải ảnh nền...', 'info');
+      const prev = state.bgUrl;
+      state.bgUrl = url;
+      const ok = await applyBackground();
+      if (ok) {
+        GM_setValue('bgUrl', url);
+        showToast('Đã đổi ảnh nền!', 'ok');
+      } else {
+        state.bgUrl = prev;
+        applyBackground();
+        showToast('Không tải được ảnh nền, giữ nguyên nền cũ', 'err');
+      }
+    });
+    sh.querySelector('#btn-clear-bg').addEventListener('click', () => {
+      state.bgUrl = '';
+      GM_setValue('bgUrl', '');
+      bgInp.value = '';
+      applyBackground();
+      showToast('Đã bỏ ảnh nền', 'ok');
     });
 
     anti.addEventListener('change', () => {
@@ -3845,7 +4064,7 @@
     let solved = 0;
     for (const q of state.questionsMap.values()) if (q.answers && q.answers.length) solved++;
     set('st-solved', `${solved}/${state.questionsMap.size}`);
-    set('st-req', String(state.stats.requests));
+    set('st-req', `${state.stats.requests} / ${usageToday()}`);
 
     let note = '';
     if (state.paused) note = '⏸ Tạm dừng: không tự giải, không tự điền (nút bấm tay vẫn dùng được).';
@@ -3931,6 +4150,7 @@
     setVal('inp-bg-color', state.uiBgColor);
     setVal('inp-ans-color', state.answerColor);
     setVal('inp-logo-url', state.logoUrl);
+    setVal('inp-bg-url', state.bgUrl);
     setVal('inp-glass-alpha', String(Math.round(state.glassAlpha * 100)));
     setVal('inp-autofill-delay', String(state.autoFillDelay));
     setVal('inp-batch-size', String(state.batchSize));
@@ -4077,8 +4297,11 @@
   }
 
   // -------------------- BÀI ĐÃ LƯU --------------------
+  // Lưu trữ: 'savedMeta' (danh sách bài, nhỏ) + mỗi bài một khóa 'sq_<id>' (mảng câu hỏi). Chỉ ghi lại bài vừa đổi.
+  // Mỗi câu: { text, options, answers, wrong?, source, type, k }. "wrong" là các đáp án đã biết là SAI (chuẩn hóa chữ thường).
   const SAVED_MAX_QUIZZES = 60;
   const SAVED_MAX_QUESTIONS = 500;
+  const SAVED_MAX_WRONG = 8;
 
   function fnv1a(str) {
     let h = 0x811c9dc5;
@@ -4104,94 +4327,242 @@
     return src === 'game' || src === 'verified' ? src : 'ai';
   }
 
+  function isSafeId(id) {
+    return /^[A-Za-z0-9_\-]{1,60}$/.test(id) && id !== '__proto__' && id !== 'constructor' && id !== 'prototype';
+  }
+
+  function countAnswered(rec) {
+    let n = 0;
+    for (const q of rec.questions) if (q.answers && q.answers.length) n++;
+    return n;
+  }
+
+  function gmDelete(key) {
+    try {
+      if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
+      else GM_setValue(key, null);
+    } catch {}
+  }
+
+  function mkEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function sanitizeSavedQuestion(q) {
+    if (!q || typeof q !== 'object') return null;
+    const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+    const text = str(q.text, 1000).trim();
+    if (!text) return null;
+    const answers = (Array.isArray(q.answers) ? q.answers : []).map((a) => str(a, 500).trim()).filter(Boolean).slice(0, 8);
+    const wrong = (Array.isArray(q.wrong) ? q.wrong : []).map((a) => normText(str(a, 500))).filter(Boolean).slice(0, SAVED_MAX_WRONG);
+    if (answers.length === 0 && wrong.length === 0) return null;
+    const options = (Array.isArray(q.options) ? q.options : []).map((o) => str(o, 500)).slice(0, 12);
+    const out = { text, options, answers, source: normalizeSavedSource(q.source), type: str(q.type, 20), k: savedKey(text, options) };
+    if (wrong.length) out.wrong = wrong;
+    return out;
+  }
+
   function sanitizeSavedRecord(r) {
     if (!r || typeof r !== 'object') return null;
     const id = String(r.id || '');
-    if (!/^[A-Za-z0-9_\-]{1,60}$/.test(id) || id === '__proto__' || id === 'constructor' || id === 'prototype') return null;
-    const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+    if (!isSafeId(id)) return null;
     const qs = [];
     (Array.isArray(r.questions) ? r.questions : []).forEach((q) => {
-      if (!q || typeof q !== 'object') return;
-      const text = str(q.text, 1000).trim();
-      const answers = (Array.isArray(q.answers) ? q.answers : []).map((a) => str(a, 500).trim()).filter(Boolean).slice(0, 8);
-      if (!text || answers.length === 0) return;
-      const options = (Array.isArray(q.options) ? q.options : []).map((o) => str(o, 500)).slice(0, 12);
-      qs.push({ text, options, answers, source: normalizeSavedSource(q.source), type: str(q.type, 20) });
+      const c = sanitizeSavedQuestion(q);
+      if (c) qs.push(c);
     });
     if (qs.length === 0) return null;
-    const questions = qs.slice(-SAVED_MAX_QUESTIONS);
-    return {
+    const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+    const rec = {
       id,
       title: str(r.title, 120).trim() || 'Bài chưa đặt tên',
       renamed: r.renamed ? true : undefined,
       url: str(r.url, 300),
       savedAt: Number(r.savedAt) || Date.now(),
       updatedAt: Number(r.updatedAt) || Date.now(),
-      n: questions.length,
-      sig: fnv1a(JSON.stringify(questions)),
-      questions,
+      n: 0,
+      questions: qs.slice(-SAVED_MAX_QUESTIONS),
     };
+    rec.n = countAnswered(rec);
+    return rec;
   }
 
-  function rebuildSavedIndex() {
-    const idx = new Map();
-    const recs = Object.values(state.savedQuizzes).sort((x, y) => (x.updatedAt || 0) - (y.updatedAt || 0)); // cũ -> mới, mới ghi đè
-    for (const rec of recs) {
-      for (const q of rec.questions || []) {
-        if (!q || !q.text || !Array.isArray(q.answers) || q.answers.length === 0) continue;
-        const k = savedKey(q.text, q.options);
-        const s = normalizeSavedSource(q.source);
-        const old = idx.get(k);
-        if (old && isReliableSource(old.s) && !isReliableSource(s)) continue;
-        idx.set(k, { a: q.answers, s });
+  // ---- chỉ mục tra cứu: savedKey -> [{ id, q }] (q là chính đối tượng nằm trong rec.questions) ----
+  function addRef(id, q) {
+    if (!q.k) q.k = savedKey(q.text, q.options);
+    let list = state.savedRefs.get(q.k);
+    if (!list) {
+      list = [];
+      state.savedRefs.set(q.k, list);
+    }
+    list.push({ id, q });
+  }
+
+  function indexRecord(rec) {
+    for (const q of rec.questions) addRef(rec.id, q);
+  }
+
+  function unindexRecord(id) {
+    const rec = state.savedQuizzes[id];
+    if (!rec) return;
+    for (const q of rec.questions) {
+      const list = state.savedRefs.get(q.k);
+      if (!list) continue;
+      const left = list.filter((r) => r.id !== id);
+      if (left.length) state.savedRefs.set(q.k, left);
+      else state.savedRefs.delete(q.k);
+    }
+  }
+
+  // Đáp án đã lưu tốt nhất cho một câu: đáng tin thắng AI, cùng mức thì bản mới hơn thắng
+  function savedLookup(key) {
+    const list = state.savedRefs.get(key);
+    if (!list) return null;
+    let best = null;
+    for (const r of list) {
+      if (!r.q.answers || r.q.answers.length === 0) continue;
+      const s = normalizeSavedSource(r.q.source);
+      const rel = isReliableSource(s);
+      const rec = state.savedQuizzes[r.id];
+      const u = rec ? rec.updatedAt || 0 : 0;
+      if (!best || (rel && !best.rel) || (rel === best.rel && u > best.u)) best = { a: r.q.answers, s, rel, u };
+    }
+    return best ? { a: best.a, s: best.s } : null;
+  }
+
+  // Các đáp án đã biết là SAI (từ mọi bài đã lưu) và câu đó có phải nhiều đáp án không (khi đó không suy luận loại trừ)
+  function savedWrongInfo(key) {
+    const list = state.savedRefs.get(key);
+    if (!list) return null;
+    let set = null;
+    let multi = false;
+    for (const r of list) {
+      if (/MSQ|MULTI/.test(String(r.q.type || ''))) multi = true;
+      if (r.q.wrong && r.q.wrong.length) {
+        if (!set) set = new Set();
+        r.q.wrong.forEach((w) => set.add(w));
       }
     }
-    state.savedIndex = idx;
+    return set ? { set, multi } : null;
   }
 
-  // Chạy một lần trước khi script bắt đầu: làm sạch dữ liệu đã lưu, dựng chỉ mục, tính trạng thái hiệu ứng
-  function initDerivedState() {
-    const raw = state.savedQuizzes;
-    const clean = {};
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      Object.values(raw).forEach((r) => {
-        const c = sanitizeSavedRecord(r);
-        if (c) clean[c.id] = c;
+  // Đáp án sai đã biết của một câu = phiên hiện tại + các phiên trước (đã lưu)
+  function knownWrongSet(qKey, text, options) {
+    const s = new Set(state.wrongAnswersMap.get(qKey) || []);
+    const wi = text ? savedWrongInfo(savedKey(text, options)) : null;
+    if (wi) wi.set.forEach((w) => s.add(w));
+    return s;
+  }
+
+  // ---- ghi bền: chỉ bài đổi + danh sách bài ----
+  function markSavedDirty(id, touch = true) {
+    const rec = state.savedQuizzes[id];
+    if (!rec) return;
+    if (touch) rec.updatedAt = Date.now();
+    rec.n = countAnswered(rec);
+    state.savedDirtyIds.add(id);
+  }
+
+  function savedMetaObject() {
+    const m = {};
+    Object.values(state.savedQuizzes).forEach((r) => {
+      m[r.id] = { id: r.id, title: r.title, renamed: r.renamed ? true : undefined, url: r.url, savedAt: r.savedAt, updatedAt: r.updatedAt, n: r.n };
+    });
+    return m;
+  }
+
+  function flushSaved() {
+    clearTimeout(state.savedTimer);
+    state.savedTimer = null;
+    if (!state.savedPending) return;
+    state.savedPending = false;
+    try {
+      state.savedDirtyIds.forEach((id) => {
+        const rec = state.savedQuizzes[id];
+        if (rec) GM_setValue('sq_' + id, rec.questions);
       });
-    }
-    state.savedQuizzes = clean;
-    rebuildSavedIndex();
-    state.animEnabled = computeAnimEnabled();
+      state.savedDeletedIds.forEach((id) => gmDelete('sq_' + id));
+      GM_setValue('savedMeta', savedMetaObject());
+    } catch {}
+    state.savedDirtyIds.clear();
+    state.savedDeletedIds.clear();
   }
 
   function persistSavedSoon() {
+    state.savedPending = true;
     clearTimeout(state.savedTimer);
-    state.savedTimer = setTimeout(() => {
-      try {
-        GM_setValue('savedQuizzes', state.savedQuizzes);
-      } catch {}
-    }, 600);
+    state.savedTimer = setTimeout(flushSaved, 600);
     updateSavedCount();
+  }
+
+  function removeSavedRecord(id) {
+    if (!state.savedQuizzes[id]) return;
+    unindexRecord(id);
+    delete state.savedQuizzes[id];
+    state.savedDirtyIds.delete(id);
+    state.savedDeletedIds.add(id);
   }
 
   function evictSaved() {
     const ids = Object.keys(state.savedQuizzes);
     if (ids.length <= SAVED_MAX_QUIZZES) return;
     ids.sort((a, b) => (state.savedQuizzes[a].updatedAt || 0) - (state.savedQuizzes[b].updatedAt || 0));
-    for (let i = 0; i < ids.length - SAVED_MAX_QUIZZES; i++) delete state.savedQuizzes[ids[i]];
+    for (let i = 0; i < ids.length - SAVED_MAX_QUIZZES; i++) removeSavedRecord(ids[i]);
   }
 
-  function mergeSavedQuestions(oldQs, newQs) {
-    const merged = new Map();
-    (oldQs || []).forEach((q) => merged.set(savedKey(q.text, q.options), q));
-    (newQs || []).forEach((q) => {
-      const k = savedKey(q.text, q.options);
-      const prev = merged.get(k);
-      if (prev && isReliableSource(prev.source) && !isReliableSource(q.source)) return; // đáp án đáng tin không bị AI ghi đè
-      merged.delete(k);
-      merged.set(k, q);
-    });
-    return Array.from(merged.values()).slice(-SAVED_MAX_QUESTIONS);
+  function createSavedRecord(meta) {
+    const now = Date.now();
+    const rec = { id: meta.id, title: meta.title, url: location.origin + location.pathname, savedAt: now, updatedAt: now, n: 0, questions: [] };
+    state.savedQuizzes[rec.id] = rec;
+    evictSaved();
+    return rec;
+  }
+
+  function sameSavedEntry(a, b) {
+    return (
+      a.source === b.source &&
+      a.answers.length === b.answers.length &&
+      a.answers.every((x, i) => x === b.answers[i]) &&
+      (a.wrong || []).join('\u0001') === (b.wrong || []).join('\u0001')
+    );
+  }
+
+  // Gộp một câu mới vào bản đã lưu: đáp án đáng tin không bị AI ghi đè, danh sách "sai" cộng dồn,
+  // đáp án và danh sách "sai" không bao giờ giao nhau (đáng tin thì gỡ khỏi "sai", còn lại gỡ khỏi đáp án)
+  function mergeEntry(prev, it) {
+    const wrongSet = new Set([...((prev && prev.wrong) || []), ...(it.wrong || [])]);
+    const prevReliable = Boolean(prev && prev.answers.length > 0 && isReliableSource(prev.source));
+    let answers;
+    let source;
+    if (prevReliable && (it.answers.length === 0 || !isReliableSource(it.source))) {
+      answers = prev.answers;
+      source = prev.source;
+    } else if (it.answers.length > 0) {
+      answers = it.answers;
+      source = it.source;
+    } else {
+      answers = prev ? prev.answers : [];
+      source = prev ? prev.source : it.source;
+    }
+    if (answers.length > 0) {
+      if (isReliableSource(source)) answers.forEach((a) => wrongSet.delete(normText(a)));
+      else answers = answers.filter((a) => !wrongSet.has(normText(a)));
+    }
+    const wrong = Array.from(wrongSet).slice(-SAVED_MAX_WRONG);
+    if (answers.length === 0 && wrong.length === 0) return null;
+    const next = {
+      text: it.text,
+      options: it.options,
+      answers: answers.slice(0, 8),
+      source: normalizeSavedSource(source),
+      type: it.type || (prev && prev.type) || '',
+      k: it.k,
+    };
+    if (wrong.length) next.wrong = wrong;
+    return next;
   }
 
   // Nhận diện bài từ danh sách câu hỏi trong payload. Tên trường chứa tên bài (name/title/info.name) là ĐOÁN,
@@ -4217,17 +4588,24 @@
   }
 
   function saveCurrentQuiz(manual = false) {
+    state.savePending = false;
     const { id, title } = currentQuizMeta();
     const items = [];
     for (const q of state.questionsMap.values()) {
-      if (!q.text || !q.answers || q.answers.length === 0) continue;
+      if (!q.text) continue;
       if (q.quizId && q.quizId !== id) continue;
+      const hasAnswers = Boolean(q.answers && q.answers.length);
+      const ws = state.wrongAnswersMap.get(q.id);
+      if (!hasAnswers && !(ws && ws.size)) continue;
+      const options = (q.options || []).slice(0, 12);
       items.push({
         text: q.text,
-        options: (q.options || []).slice(0, 12),
-        answers: q.answers.slice(0, 8),
+        options,
+        answers: hasAnswers ? q.answers.slice(0, 8) : [],
+        wrong: ws ? Array.from(ws).slice(0, SAVED_MAX_WRONG) : [],
         source: normalizeSavedSource(q.source),
         type: String(q.type || '').slice(0, 20),
+        k: savedKey(q.text, options),
       });
       if (items.length >= SAVED_MAX_QUESTIONS) break;
     }
@@ -4237,71 +4615,122 @@
     }
 
     const now = Date.now();
-    const old = state.savedQuizzes[id];
-    const questions = mergeSavedQuestions(old && old.questions, items);
-    const sig = fnv1a(JSON.stringify(questions));
-    const effTitle = old && old.renamed ? old.title : title;
-    if (old && old.sig === sig && old.title === effTitle) {
-      state.lastSave = { n: questions.length, title, at: now };
+    let rec = state.savedQuizzes[id];
+    const effTitle = rec && rec.renamed ? rec.title : title;
+    const byKey = new Map(rec ? rec.questions.map((q) => [q.k, q]) : []);
+    let changed = !rec || rec.title !== effTitle;
+    items.forEach((it) => {
+      const prev = byKey.get(it.k);
+      const next = mergeEntry(prev, it);
+      if (!next) return;
+      if (prev && sameSavedEntry(prev, next)) return;
+      byKey.set(it.k, next);
+      changed = true;
+    });
+
+    if (!changed) {
+      state.lastSave = { n: rec.n, title: rec.title, at: now };
       updateStatusCard();
-      if (manual) showToast(`Đã lưu ${questions.length} câu (không có thay đổi mới)`, 'ok');
+      if (manual) showToast(`Đã lưu ${rec.n} câu (không có thay đổi mới)`, 'ok');
       return true;
     }
 
-    state.savedQuizzes[id] = {
-      id,
-      title: old && old.renamed ? old.title : title,
-      renamed: old && old.renamed ? true : undefined,
-      url: location.origin + location.pathname,
-      savedAt: (old && old.savedAt) || now,
-      updatedAt: now,
-      n: questions.length,
-      sig,
-      questions,
-    };
+    let questions = Array.from(byKey.values());
+    if (questions.length > SAVED_MAX_QUESTIONS) questions = questions.slice(-SAVED_MAX_QUESTIONS);
+    if (rec) {
+      unindexRecord(id);
+    } else {
+      rec = { id, title: effTitle, url: location.origin + location.pathname, savedAt: now, updatedAt: now, n: 0, questions: [] };
+      state.savedQuizzes[id] = rec;
+    }
+    rec.title = effTitle;
+    rec.questions = questions;
+    indexRecord(rec);
+    markSavedDirty(id);
     evictSaved();
     persistSavedSoon();
-    rebuildSavedIndex();
-    state.lastSave = { n: questions.length, title: state.savedQuizzes[id] ? state.savedQuizzes[id].title : title, at: now };
+    state.lastSave = { n: rec.n, title: rec.title, at: now };
     renderSavedList();
     updateStatusCard();
-    if (manual) showToast(`Đã lưu ${questions.length} câu của bài "${state.lastSave.title}"`, 'ok');
+    if (manual) showToast(`Đã lưu ${rec.n} câu của bài "${rec.title}"`, 'ok');
     return true;
   }
 
   function scheduleSaveQuiz(delay = 2000) {
     if (!state.autoSaveQuiz) return;
+    state.savePending = true;
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(() => saveCurrentQuiz(false), delay);
   }
 
-  // Đáp án bị trang báo sai thì gỡ khỏi mọi bài đã lưu để lần sau không dùng lại
-  function savedRemoveAnswer(qText, options, wrongText) {
-    if (!qText) return;
-    const k = savedKey(qText, options);
+  // Trang báo một đáp án là SAI: gỡ khỏi mọi bản đã lưu và nhớ lại là sai để các phiên sau không đề xuất lại.
+  // Câu chưa từng được lưu: ghi nhận vào bài hiện tại (nếu bật tự động lưu).
+  function savedNoteWrong(qText, options, wrongText, type) {
+    if (!qText || !wrongText) return;
+    const key = savedKey(qText, options);
     const nw = normText(wrongText);
-    let touched = false;
-    Object.values(state.savedQuizzes).forEach((rec) => {
-      const qs = rec.questions || [];
-      let recTouched = false;
-      for (let i = qs.length - 1; i >= 0; i--) {
-        const q = qs[i];
-        if (savedKey(q.text, q.options) !== k) continue;
-        const left = (q.answers || []).filter((a) => normText(a) !== nw);
-        if (left.length === (q.answers || []).length) continue;
-        recTouched = true;
-        if (left.length) q.answers = left;
-        else qs.splice(i, 1);
-      }
-      if (recTouched) {
-        rec.n = qs.length;
-        rec.sig = fnv1a(JSON.stringify(qs));
-        touched = true;
-      }
-    });
-    if (touched) {
+    if (!nw) return;
+    const list = state.savedRefs.get(key);
+    let changed = false;
+    if (list && list.length) {
+      list.forEach((r) => {
+        const q = r.q;
+        let ch = false;
+        const left = q.answers.filter((a) => normText(a) !== nw);
+        if (left.length !== q.answers.length) {
+          q.answers = left;
+          ch = true;
+        }
+        const w = q.wrong || (q.wrong = []);
+        if (!w.includes(nw) && w.length < SAVED_MAX_WRONG) {
+          w.push(nw);
+          ch = true;
+        }
+        if (w.length === 0) delete q.wrong;
+        if (ch) {
+          markSavedDirty(r.id);
+          changed = true;
+        }
+      });
+    } else if (state.autoSaveQuiz) {
+      const meta = currentQuizMeta();
+      const rec = state.savedQuizzes[meta.id] || createSavedRecord(meta);
+      const opts = (options || []).slice(0, 12).map((o) => String(o).slice(0, 500));
+      const q = { text: String(qText).slice(0, 1000), options: opts, answers: [], wrong: [nw], source: 'ai', type: String(type || '').slice(0, 20), k: key };
+      rec.questions.push(q);
+      addRef(rec.id, q);
+      markSavedDirty(rec.id);
+      changed = true;
+    }
+    if (changed) {
       persistSavedSoon();
-      rebuildSavedIndex();
+      renderSavedList();
+    }
+  }
+
+  // Đáp án ĐÚNG đã được xác minh: ghi đè mọi bản đã lưu của câu này (kể cả khi tắt tự động lưu) và bỏ khỏi danh sách "sai"
+  function savedApplyVerified(qText, options, answers) {
+    if (!qText || !Array.isArray(answers) || answers.length === 0) return;
+    const list = state.savedRefs.get(savedKey(qText, options));
+    if (!list || !list.length) return; // chưa từng lưu: bước lưu tự động (nếu bật) sẽ tạo mới
+    const na = new Set(answers.map(normText));
+    let changed = false;
+    list.forEach((r) => {
+      const q = r.q;
+      const same = q.source === 'verified' && q.answers.length === answers.length && q.answers.every((a) => na.has(normText(a)));
+      const hasWrong = Boolean(q.wrong && q.wrong.some((w) => na.has(w)));
+      if (same && !hasWrong) return;
+      q.answers = answers.slice(0, 8);
+      q.source = 'verified';
+      if (q.wrong) {
+        q.wrong = q.wrong.filter((w) => !na.has(w));
+        if (q.wrong.length === 0) delete q.wrong;
+      }
+      markSavedDirty(r.id);
+      changed = true;
+    });
+    if (changed) {
+      persistSavedSoon();
       renderSavedList();
     }
   }
@@ -4312,7 +4741,8 @@
     if (!rec) return;
     const have = new Set(Array.from(state.questionsMap.values()).map((e) => e.norm || normText(e.text)));
     let added = 0;
-    (rec.questions || []).forEach((q) => {
+    rec.questions.forEach((q) => {
+      if (!q.answers || q.answers.length === 0) return;
       const nq = normText(q.text);
       if (!nq || have.has(nq)) return;
       const key = 'txt_' + nq.slice(0, 60);
@@ -4348,31 +4778,36 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
+  function exportView(rec) {
+    return { ...rec, questions: rec.questions.map(({ k, ...rest }) => rest) };
+  }
+
   function exportSavedQuiz(id, format) {
     const rec = state.savedQuizzes[id];
     if (!rec) return;
     const safe = rec.title.replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'quiz';
+    const answered = rec.questions.filter((q) => q.answers && q.answers.length);
     if (format === 'json') {
-      downloadText(`${safe}.json`, JSON.stringify(rec, null, 2), 'application/json');
+      downloadText(`${safe}.json`, JSON.stringify(exportView(rec), null, 2), 'application/json');
     } else {
-      const txt = rec.questions.map((q, i) => `Câu ${i + 1}: ${q.text}\nĐáp án: ${q.answers.join(' | ')}`).join('\n\n');
+      const txt = answered.map((q, i) => `Câu ${i + 1}: ${q.text}\nĐáp án: ${q.answers.join(' | ')}`).join('\n\n');
       downloadText(`${safe}.txt`, txt, 'text/plain;charset=utf-8');
     }
-    showToast(`Đã xuất ${rec.questions.length} câu (.${format.toUpperCase()})`, 'ok');
+    showToast(`Đã xuất ${answered.length} câu (.${format.toUpperCase()})`, 'ok');
   }
 
   function exportSavedLibrary() {
-    const n = Object.keys(state.savedQuizzes).length;
-    if (!n) {
+    const recs = Object.values(state.savedQuizzes);
+    if (!recs.length) {
       showToast('Chưa có bài nào được lưu', 'warn');
       return;
     }
-    downloadText(
-      'wayground_saved_quizzes.json',
-      JSON.stringify({ _app: 'wayground-helper-library', _version: '1.2.7', savedQuizzes: state.savedQuizzes }, null, 2),
-      'application/json'
-    );
-    showToast(`Đã xuất ${n} bài đã lưu`, 'ok');
+    const out = {};
+    recs.forEach((r) => {
+      out[r.id] = exportView(r);
+    });
+    downloadText('wayground_saved_quizzes.json', JSON.stringify({ _app: 'wayground-helper-library', _version: '1.2.8', savedQuizzes: out }, null, 2), 'application/json');
+    showToast(`Đã xuất ${recs.length} bài đã lưu`, 'ok');
   }
 
   function importSavedLibrary(file) {
@@ -4391,23 +4826,26 @@
           if (!c) return;
           const old = state.savedQuizzes[c.id];
           if (old) {
-            const qs = mergeSavedQuestions(old.questions, c.questions);
-            state.savedQuizzes[c.id] = {
-              ...old,
-              updatedAt: Math.max(old.updatedAt || 0, c.updatedAt),
-              n: qs.length,
-              sig: fnv1a(JSON.stringify(qs)),
-              questions: qs,
-            };
+            unindexRecord(c.id);
+            const byKey = new Map(old.questions.map((q) => [q.k, q]));
+            c.questions.forEach((q) => {
+              const next = mergeEntry(byKey.get(q.k), q);
+              if (next) byKey.set(q.k, next);
+            });
+            old.questions = Array.from(byKey.values()).slice(-SAVED_MAX_QUESTIONS);
+            old.updatedAt = Math.max(old.updatedAt || 0, c.updatedAt);
+            indexRecord(old);
+            markSavedDirty(old.id, false);
           } else {
             state.savedQuizzes[c.id] = c;
+            indexRecord(c);
+            markSavedDirty(c.id, false);
           }
           count++;
         });
         if (!count) throw new Error('empty');
         evictSaved();
         persistSavedSoon();
-        rebuildSavedIndex();
         renderSavedList();
         highlightCorrectAnswers();
         showToast(`Đã nhập ${count} bài vào thư viện`, 'ok');
@@ -4421,9 +4859,8 @@
   function deleteSavedQuiz(id) {
     const rec = state.savedQuizzes[id];
     if (!rec) return;
-    delete state.savedQuizzes[id];
+    removeSavedRecord(id);
     persistSavedSoon();
-    rebuildSavedIndex();
     renderSavedList();
     highlightCorrectAnswers();
     showToast(`Đã xóa bài "${rec.title}"`, 'ok');
@@ -4449,9 +4886,8 @@
 
     const recs = Object.values(state.savedQuizzes).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     if (recs.length === 0) {
-      const empty = document.createElement('div');
+      const empty = mkEl('div', '', 'Chưa có bài nào được lưu. Bật "Tự động lưu đáp án bài" hoặc bấm 💾 Lưu ở mục "Bài này".');
       empty.style.cssText = 'font-size:12px;color:rgba(255,255,255,0.6);text-align:center;padding:16px;line-height:1.5';
-      empty.textContent = 'Chưa có bài nào được lưu. Bật "Tự động lưu đáp án bài" hoặc bấm 💾 Lưu ở mục "Bài này".';
       listEl.appendChild(empty);
       return;
     }
@@ -4463,53 +4899,50 @@
         return '';
       }
     };
-    const mk = (tag, cls, text) => {
-      const e = document.createElement(tag);
-      if (cls) e.className = cls;
-      if (text !== undefined) e.textContent = text;
-      return e;
-    };
 
     recs.forEach((rec, idx) => {
-      const item = mk('div', 'saved-item');
+      const item = mkEl('div', 'saved-item');
       item.style.setProperty('--i', String(Math.min(idx, 12)));
 
-      const head = mk('div', 'saved-head');
-      const titles = mk('div');
-      titles.appendChild(mk('div', 'saved-title', rec.title));
-      titles.appendChild(mk('div', 'saved-meta', `${rec.n} câu · ${fmt(rec.updatedAt)}`));
+      const head = mkEl('div', 'saved-head');
+      const titles = mkEl('div');
+      titles.appendChild(mkEl('div', 'saved-title', rec.title));
+      titles.appendChild(mkEl('div', 'saved-meta', `${rec.n} câu · ${fmt(rec.updatedAt)}`));
       head.appendChild(titles);
-      head.appendChild(mk('span', 'saved-caret', '▾'));
+      head.appendChild(mkEl('span', 'saved-caret', '▾'));
       item.appendChild(head);
 
-      const detail = mk('div', 'saved-detail');
+      const detail = mkEl('div', 'saved-detail');
       detail.style.display = 'none';
       head.addEventListener('click', () => {
         const open = detail.style.display === 'none';
         detail.style.display = open ? 'flex' : 'none';
         item.classList.toggle('open', open);
         if (open && !detail.firstChild) {
-          rec.questions.slice(0, 200).forEach((q, i) => {
-            const row = mk('div', 'ans-item');
-            row.appendChild(mk('div', 'ans-q', `${i + 1}. ${q.text}`));
-            q.answers.forEach((a) => {
-              const pill = mk('span', 'ans-pill', a);
-              pill.title = 'Click để copy';
-              pill.addEventListener('click', () => {
-                navigator.clipboard?.writeText(a).catch(() => {});
-                showToast('Đã copy đáp án!', 'ok');
+          rec.questions
+            .filter((q) => q.answers && q.answers.length)
+            .slice(0, 200)
+            .forEach((q, i) => {
+              const row = mkEl('div', 'ans-item');
+              row.appendChild(mkEl('div', 'ans-q', `${i + 1}. ${q.text}`));
+              q.answers.forEach((a) => {
+                const pill = mkEl('span', 'ans-pill', a);
+                pill.title = 'Click để copy';
+                pill.addEventListener('click', () => {
+                  navigator.clipboard?.writeText(a).catch(() => {});
+                  showToast('Đã copy đáp án!', 'ok');
+                });
+                row.appendChild(pill);
               });
-              row.appendChild(pill);
+              row.appendChild(mkEl('span', 'src-tag ' + (isReliableSource(q.source) ? 'src-reliable' : 'src-ai'), SOURCE_LABEL[q.source] || ''));
+              detail.appendChild(row);
             });
-            row.appendChild(mk('span', 'src-tag ' + (isReliableSource(q.source) ? 'src-reliable' : 'src-ai'), SOURCE_LABEL[q.source] || ''));
-            detail.appendChild(row);
-          });
         }
       });
 
-      const actions = mk('div', 'saved-actions');
+      const actions = mkEl('div', 'saved-actions');
       const btn = (label, fn, title) => {
-        const b = mk('button', 'btn btn-sm', label);
+        const b = mkEl('button', 'btn btn-sm', label);
         if (title) b.title = title;
         b.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -4526,7 +4959,7 @@
         if (name === null || !String(name).trim()) return;
         rec.title = String(name).trim().slice(0, 120);
         rec.renamed = true;
-        persistSavedSoon();
+        persistSavedSoon(); // chỉ đổi tên: ghi danh sách bài, không ghi lại các câu hỏi
         renderSavedList();
       }, 'Đổi tên bài');
       let armed = false;
@@ -4571,6 +5004,200 @@
     }
   }
 
+  // -------------------- THỐNG KÊ API KEY --------------------
+  function keyId(key) {
+    return 'k' + fnv1a('wg|' + key) + '_' + String(key).length;
+  }
+
+  function todayStr() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function usageEntry(id) {
+    let e = state.apiUsage[id];
+    if (!e || typeof e !== 'object') e = state.apiUsage[id] = { n: 0, day: '', c: 0, e429: 0, last: 0 };
+    const t = todayStr();
+    if (e.day !== t) {
+      e.day = t;
+      e.c = 0;
+    }
+    return e;
+  }
+
+  function flushUsage() {
+    clearTimeout(state.usageTimer);
+    state.usageTimer = null;
+    if (!state.usageWrite) return;
+    state.usageWrite = false;
+    try {
+      GM_setValue('apiUsage', state.apiUsage);
+    } catch {}
+  }
+
+  function persistUsageSoon() {
+    state.usageWrite = true;
+    clearTimeout(state.usageTimer);
+    state.usageTimer = setTimeout(flushUsage, 1500);
+    scheduleUsageRender();
+  }
+
+  function recordKeyUse(key) {
+    const e = usageEntry(keyId(key));
+    e.n++;
+    e.c++;
+    e.last = Date.now();
+    persistUsageSoon();
+  }
+
+  function recordKey429(key) {
+    const e = usageEntry(keyId(key));
+    e.e429++;
+    persistUsageSoon();
+  }
+
+  function usageToday() {
+    const t = todayStr();
+    let sum = 0;
+    for (const id of Object.keys(state.apiUsage)) {
+      const e = state.apiUsage[id];
+      if (e && e.day === t) sum += e.c || 0;
+    }
+    return sum;
+  }
+
+  function scheduleUsageRender() {
+    if (state.usagePending) return;
+    state.usagePending = true;
+    setTimeout(() => {
+      state.usagePending = false;
+      renderUsageCard();
+    }, 300);
+  }
+
+  function renderUsageCard() {
+    const list = state.shadow?.querySelector('#usage-list');
+    if (!list) return;
+    if (state.activeTab !== 'ai') {
+      state.usageDirty = true;
+      return;
+    }
+    state.usageDirty = false;
+    const today = todayStr();
+    const now = Date.now();
+    list.innerHTML = '';
+    let any = false;
+    state.apiProfiles.forEach((p) => {
+      const pname = PROVIDER_CONFIG[p.provider] ? PROVIDER_CONFIG[p.provider].label.split(' ')[0] : p.provider;
+      parseKeys(p.keys).forEach((k) => {
+        any = true;
+        const e = state.apiUsage[keyId(k)];
+        const row = mkEl('div', 'usage-row');
+        row.appendChild(mkEl('div', 'usage-name', `${pname} …${k.slice(-4)}`));
+        const cool = (state.keyCooldowns.get(k) || 0) - now;
+        const last = e && e.last ? new Date(e.last).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '—';
+        const nums = mkEl('div', 'usage-nums', `hôm nay ${e && e.day === today ? e.c : 0} · tổng ${e ? e.n : 0} · 429: ${e ? e.e429 : 0} · ${last}`);
+        row.appendChild(nums);
+        if (cool > 0) row.appendChild(mkEl('div', 'usage-cool', `nghỉ ${Math.ceil(cool / 1000)}s`));
+        list.appendChild(row);
+      });
+    });
+    if (!any) {
+      const empty = mkEl('div', 'hint', 'Chưa có API Key nào.');
+      list.appendChild(empty);
+    }
+  }
+
+  function resetUsage() {
+    state.apiUsage = {};
+    state.usageWrite = true;
+    flushUsage();
+    state.stats.requests = 0;
+    renderUsageCard();
+    updateStatusCard();
+    showToast('Đã đặt lại thống kê API Key', 'ok');
+  }
+
+  // Chạy một lần trước khi script bắt đầu: nạp bài đã lưu (định dạng mới hoặc chuyển từ định dạng cũ),
+  // làm sạch thống kê key, tính trạng thái hiệu ứng
+  function initDerivedState() {
+    state.savedQuizzes = {};
+    state.savedRefs = new Map();
+
+    let meta = null;
+    try {
+      meta = GM_getValue('savedMeta', null);
+    } catch {}
+    if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+      Object.keys(meta).forEach((id) => {
+        const m = meta[id];
+        if (!isSafeId(id) || !m || typeof m !== 'object') return;
+        let qs = null;
+        try {
+          qs = GM_getValue('sq_' + id, null);
+        } catch {}
+        if (!Array.isArray(qs)) return;
+        const questions = qs.filter((q) => q && typeof q.text === 'string' && Array.isArray(q.answers) && Array.isArray(q.options));
+        questions.forEach((q) => {
+          if (q.wrong && !Array.isArray(q.wrong)) delete q.wrong;
+        });
+        if (questions.length === 0) return;
+        const rec = {
+          id,
+          title: typeof m.title === 'string' && m.title ? m.title : 'Bài chưa đặt tên',
+          renamed: m.renamed ? true : undefined,
+          url: typeof m.url === 'string' ? m.url : '',
+          savedAt: Number(m.savedAt) || 0,
+          updatedAt: Number(m.updatedAt) || 0,
+          n: 0,
+          questions,
+        };
+        rec.n = countAnswered(rec);
+        state.savedQuizzes[id] = rec;
+        indexRecord(rec);
+      });
+    } else {
+      migrateLegacySaved();
+    }
+
+    const u = state.apiUsage;
+    const cleanU = {};
+    if (u && typeof u === 'object' && !Array.isArray(u)) {
+      Object.keys(u).forEach((id) => {
+        const e = u[id];
+        if (!/^k[0-9a-z]+_\d+$/.test(id) || !e || typeof e !== 'object') return;
+        const last = Number(e.last) || 0;
+        if (last && Date.now() - last > 60 * 86400000) return; // bỏ thống kê của key không dùng 60 ngày
+        const n0 = (v) => Math.max(0, Math.floor(Number(v) || 0));
+        cleanU[id] = { n: n0(e.n), day: typeof e.day === 'string' ? e.day.slice(0, 10) : '', c: n0(e.c), e429: n0(e.e429), last };
+      });
+    }
+    state.apiUsage = cleanU;
+
+    state.animEnabled = computeAnimEnabled();
+  }
+
+  // Định dạng 1.2.7: toàn bộ thư viện nằm trong một giá trị 'savedQuizzes'. Chuyển sang mỗi bài một khóa rồi xóa giá trị cũ.
+  function migrateLegacySaved() {
+    let raw = null;
+    try {
+      raw = GM_getValue('savedQuizzes', null);
+    } catch {}
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    Object.values(raw).forEach((r) => {
+      const c = sanitizeSavedRecord(r);
+      if (!c) return;
+      state.savedQuizzes[c.id] = c;
+      indexRecord(c);
+      state.savedDirtyIds.add(c.id);
+    });
+    if (Object.keys(state.savedQuizzes).length) {
+      state.savedPending = true;
+      flushSaved();
+      gmDelete('savedQuizzes');
+    }
+  }
+
   function setupSavedAndMotionControls() {
     const sh = state.shadow;
     if (!sh) return;
@@ -4581,6 +5208,7 @@
     });
     on('btn-save-quiz', () => saveCurrentQuiz(true));
     on('btn-saved-export', exportSavedLibrary);
+    on('btn-usage-reset', resetUsage);
     const fileInp = sh.querySelector('#inp-saved-import');
     on('btn-saved-import', () => fileInp && fileInp.click());
     fileInp?.addEventListener('change', () => {
@@ -4604,13 +5232,18 @@
       if (mq && mq.addEventListener) mq.addEventListener('change', applyAnimMode);
     } catch {}
 
-    // rời trang: lưu nốt phần đang chờ
+    // rời trang: xả nốt mọi thứ còn đang chờ ghi
     win.addEventListener('pagehide', () => {
-      if (state.autoSaveQuiz) saveCurrentQuiz(false);
+      if (state.autoSaveQuiz && state.savePending) saveCurrentQuiz(false);
+      flushSaved();
+      flushCache();
+      flushUsage();
     });
 
     updateSavedCount();
+    renderUsageCard();
     applyAnimMode();
+    applyBackground();
   }
 
   // -------------------- GLASS: điểm sáng bám theo con trỏ --------------------
@@ -4650,7 +5283,7 @@
       if (cached && cached.length) answers = cached;
     }
     if (!answers) return null;
-    const wrongSet = state.wrongAnswersMap.get(qKey) || new Set();
+    const wrongSet = knownWrongSet(qKey, (q && q.text) || dom.text, q && q.options && q.options.length ? q.options : dom.options);
     const valid = answers.filter((a) => !wrongSet.has(normText(a)));
     return valid.length ? { key: qKey, type: (q && q.type) || dom.type, answers: valid } : null;
   }
