@@ -1,43 +1,29 @@
 // ==UserScript==
-// @name         Wayground & Quizizz Helper 
-// @namespace    https://github.com/quangkhoi99/Wayground
-// @version      1.1.0
-// @description  Luôn tự động tải bản Script.js
-// @author       quangkhoi99
-// @match        *://*.quizizz.com/*
+// @name         Wayground & Quizizz Helper (Loader)
+// @namespace    http://tampermonkey.net/
+// @version      1.0.0
+// @description  script hỗ trợ học tập auto update!
+// @author       quangkhoi
 // @match        *://*.wayground.com/*
-// @grant        GM_xmlhttpRequest
-// @connect      raw.githubusercontent.com
+// @match        *://*.quizizz.com/*
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=wayground.com
 // @run-at       document-start
+// @grant        unsafeWindow
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      generativelanguage.googleapis.com
+// @connect      api.groq.com
+// @connect      openrouter.ai
+// @connect      api.cerebras.ai
+// @connect      api.mistral.ai
+// @connect      api.openai.com
+// @connect      wayground.com
+// @connect      quizizz.com
+// @connect      cf.quizizz.com
+// @connect      media.quizizz.com
+// @connect      *
+// @require      https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js
+// @updateURL    https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js
+// @downloadURL  https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js
 // ==/UserScript==
-
-(function () {
-    'use strict';
-
-    const SCRIPT_URL = 'https://raw.githubusercontent.com/quangkhoi99/Wayground/refs/heads/main/Script.js?t=' + Date.now();
-
-    GM_xmlhttpRequest({
-        method: 'GET',
-        url: SCRIPT_URL,
-        headers: {
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache',
-            'Expires': '0'
-        },
-        onload: function (response) {
-            if (response.status >= 200 && response.status < 300) {
-                try {
-                    new Function(response.responseText)();
-                    console.log('[Loader] Đã nạp bản Script.js mới nhất thành công.');
-                } catch (err) {
-                    console.error('[Loader] Lỗi khi chạy Script.js:', err);
-                }
-            } else {
-                console.error('[Loader] Không thể tải Script.js. Mã lỗi HTTP:', response.status);
-            }
-        },
-        onerror: function (err) {
-            console.error('[Loader] Lỗi mạng khi tải Script.js:', err);
-        }
-    });
-})();
