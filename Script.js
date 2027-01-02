@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wayground & Quizizz Helper
 // @namespace    https://github.com/khoitqth09988-netizen/Wayground/edit/main/Script.js
-// @version      1.2.8
+// @version      1.3.0
 // @description  công cụ hỗ trợ làm wayground
 // @author       quangkhoi (Project Edit by quangkhoi)
 // @match        *://*.wayground.com/*
@@ -32,7 +32,7 @@
 
   const DEFAULT_LOGO_URL = 'https://cdn11.dienmaycholon.vn/filewebdmclnew/public/userupload/files/Image%20FP_2024/hinh-anime-2.jpg';
   const SCRIPT_TITLE = 'Wayground Helper';
-  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.2.8';
+  const SCRIPT_CREDIT = 'Project Edit by quangkhoi • v1.3.0';
 
   const PROVIDER_CONFIG = {
     groq: {
@@ -69,7 +69,7 @@
     },
     gemini: {
       label: 'Google Gemini (Free)',
-      defaultModel: 'gemini-3.5-flash-lite',
+      defaultModel: 'gemini-2.5-flash-lite',
       modelsEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
       keyGuideUrl: 'https://aistudio.google.com/apikey',
       keyGuideText: 'Lấy Key Gemini ↗',
@@ -151,6 +151,16 @@
 
     logoUrl: getStoredVal('logoUrl', DEFAULT_LOGO_URL) || DEFAULT_LOGO_URL,
     bgUrl: getStoredVal('bgUrl', '') || '',
+    bgBlob: '',                   // blob: URL đang giữ video nền (khi phải tải bằng GM_xmlhttpRequest)
+    bgFile: cleanMediaMeta(getStoredVal('bgFile', null), true),   // thông tin tệp nền tải lên; nội dung nằm trong IndexedDB của trang
+    logoFile: cleanMediaMeta(getStoredVal('logoFile', null), false),
+    bgFit: ['cover', 'contain'].includes(getStoredVal('bgFit', 'cover')) ? getStoredVal('bgFit', 'cover') : 'cover',
+    bgBrightness: Math.min(1, Math.max(0.3, Number(getStoredVal('bgBrightness', 0.85)) || 0.85)),
+    bgBlur: Math.min(20, Math.max(0, Number(getStoredVal('bgBlur', 0)) || 0)),
+    bgObjUrl: '',                 // blob: URL của ảnh nền tải lên đang hiển thị
+    logoObjUrl: '',
+    mediaWarned: false,
+    mediaBusy: false,
     answerColor: getStoredVal('answerColor', '#22c55e') || '#22c55e',
     uiAccentColor: getStoredVal('uiAccentColor', '#ef4444') || '#ef4444',
     uiBgColor: getStoredVal('uiBgColor', '#0f172a') || '#0f172a',
@@ -1760,9 +1770,12 @@
   function backupConfig() {
     const data = {
       _app: 'wayground-helper',
-      _version: '1.2.8',
+      _version: '1.3.0',
       logoUrl: state.logoUrl,
       bgUrl: state.bgUrl,
+      bgFit: state.bgFit,
+      bgBrightness: state.bgBrightness,
+      bgBlur: state.bgBlur,
       answerColor: state.answerColor,
       uiAccentColor: state.uiAccentColor,
       uiBgColor: state.uiBgColor,
@@ -1806,7 +1819,11 @@
         const isColor = (v) => typeof v === 'string' && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v);
 
         if (typeof cfg.logoUrl === 'string' && safeImageUrl(cfg.logoUrl)) setVal('logoUrl', safeImageUrl(cfg.logoUrl));
-        if (typeof cfg.bgUrl === 'string') setVal('bgUrl', safeImageUrl(cfg.bgUrl));
+        if (typeof cfg.bgUrl === 'string') setVal('bgUrl', safeMediaUrl(cfg.bgUrl));
+        if (state.bgUrl && state.bgFile) removeBgFile();
+        if (['cover', 'contain'].includes(cfg.bgFit)) setVal('bgFit', cfg.bgFit);
+        if (cfg.bgBrightness !== undefined) setVal('bgBrightness', clampNum(cfg.bgBrightness, 0.3, 1, state.bgBrightness));
+        if (cfg.bgBlur !== undefined) setVal('bgBlur', Math.round(clampNum(cfg.bgBlur, 0, 20, state.bgBlur)));
         ['answerColor', 'uiAccentColor', 'uiBgColor'].forEach((k) => {
           if (isColor(cfg[k])) setVal(k, cfg[k]);
         });
@@ -1873,6 +1890,7 @@
     state.host.style.setProperty('--ui-bg-top', hexToRgba(state.uiBgColor, Math.min(0.95, ga + 0.08)));
     state.host.style.setProperty('--ui-bg-bottom', hexToRgba(state.uiBgColor, Math.max(0.05, ga - 0.10)));
     state.host.style.setProperty('--ans-color', state.answerColor);
+    applyBgFilters();
     injectPageStyles();
   }
 
@@ -2893,6 +2911,40 @@
         .usage-nums { color: rgba(255, 255, 255, 0.82); }
         .usage-cool { color: #fcd34d; font-weight: 700; }
 
+        /* ===== nền video: video nằm dưới lớp kính, lớp phủ màu nằm trên video ===== */
+        .panel > .bg-image,
+        .panel > .bg-video,
+        .panel > .bg-tint {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          pointer-events: none;
+          border-radius: inherit;
+          display: none;
+        }
+        .panel > .bg-video { z-index: -2; object-fit: cover; }
+        .panel > .bg-tint {
+          z-index: -1;
+          background:
+            radial-gradient(120% 90% at 0% 0%, var(--ui-accent-soft), transparent 55%),
+            linear-gradient(160deg, var(--ui-bg-top), var(--ui-bg-bottom));
+        }
+        .panel.has-bg { background: transparent; }
+        .panel > .bg-image { z-index: -2; background-position: center; background-repeat: no-repeat; background-size: var(--bg-fit, cover); }
+        .panel > .bg-video { object-fit: var(--bg-fit, cover); }
+        .panel > .bg-image,
+        .panel > .bg-video {
+          filter: blur(var(--bg-blur, 0px)) brightness(var(--bg-brightness, 0.85));
+          transform: scale(var(--bg-scale, 1));
+        }
+        .field.dragover {
+          outline: 2px dashed var(--ui-accent);
+          outline-offset: 4px;
+          border-radius: 10px;
+          background: var(--ui-accent-soft);
+        }
+
         /* trình duyệt không hỗ trợ backdrop-filter: nền đặc hơn để vẫn đọc được */
         @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
           .panel, .ghost-bar, .toast { background: rgba(15, 23, 42, 0.92); }
@@ -2911,6 +2963,9 @@
       <div class="ghost-bar" id="qk-ghost-bar"></div>
 
       <div class="panel intro" id="panel">
+        <div class="bg-image" id="bg-image"></div>
+        <video class="bg-video" id="bg-video" muted loop playsinline preload="auto"></video>
+        <div class="bg-tint" id="bg-tint"></div>
         <div class="panel-header" id="panel-header">
           <div class="logo-wrap" id="logo-wrap">
             <img id="logo-img" draggable="false" alt="QK" />
@@ -3110,22 +3165,48 @@
                 <div class="field-head"><span>Độ đục kính</span><span id="glass-alpha-val"></span></div>
                 <input type="range" id="inp-glass-alpha" min="12" max="90" step="1" />
               </div>
-              <div class="field">
+              <div class="field" data-drop="logo">
                 <div class="field-head"><span>Logo URL (rơi về QK nếu lỗi)</span></div>
                 <div class="flex-row">
                   <input type="text" id="inp-logo-url" placeholder="https://..." />
                   <button class="btn btn-sm" id="btn-apply-logo">Lưu</button>
                   <button class="btn btn-sm" id="btn-reset-logo" title="Về logo mặc định">Mặc định</button>
                 </div>
+                <div class="flex-row">
+                  <button class="btn btn-sm" id="btn-upload-logo">📁 Tải logo từ máy</button>
+                  <input type="file" id="inp-logo-file" accept="image/*" style="display:none" />
+                  <span class="hint" id="logo-file-info"></span>
+                </div>
               </div>
-              <div class="field">
-                <div class="field-head"><span>Ảnh nền (link ảnh, để trống = không dùng)</span></div>
+              <div class="field" data-drop="bg">
+                <div class="field-head"><span>Nền (link ảnh hoặc video .mp4/.webm, để trống = không dùng)</span></div>
                 <div class="flex-row">
                   <input type="text" id="inp-bg-url" placeholder="https://..." />
                   <button class="btn btn-sm" id="btn-apply-bg">Lưu</button>
                   <button class="btn btn-sm" id="btn-clear-bg" title="Bỏ ảnh nền">Xóa</button>
                 </div>
-                <div class="hint">Ảnh nằm dưới lớp kính; chỉnh "Độ đục kính" để chữ dễ đọc. Chỉ nhận link http, https hoặc data:image.</div>
+                <div class="hint">Nền nằm dưới lớp kính; chỉnh "Độ đục kính" để chữ dễ đọc. Video tắt tiếng, lặp lại và chỉ phát khi panel đang mở (tắt hiệu ứng thì dừng). Link ký tạm thời sẽ hết hạn. Chỉ nhận link http, https hoặc data:image / data:video.</div>
+                <div class="flex-row">
+                  <button class="btn btn-sm" id="btn-upload-bg">📁 Tải lên từ máy</button>
+                  <input type="file" id="inp-bg-file" accept="image/*,video/mp4,video/webm,video/ogg" style="display:none" />
+                  <span class="hint" id="bg-file-info"></span>
+                </div>
+                <div class="hint">Hoặc kéo thả tệp (hay một link ảnh) vào khung này. Ảnh tự được thu nhỏ/nén; video tối đa 40 MB. Tệp lưu trong trình duyệt theo từng trang (wayground.com và quizizz.com lưu riêng).</div>
+              </div>
+              <div class="field">
+                <div class="field-head"><span>Độ sáng nền</span><span id="bg-bright-val"></span></div>
+                <input type="range" id="inp-bg-bright" min="30" max="100" step="1" />
+              </div>
+              <div class="field">
+                <div class="field-head"><span>Độ mờ nền</span><span id="bg-blur-val"></span></div>
+                <input type="range" id="inp-bg-blur" min="0" max="20" step="1" />
+              </div>
+              <div class="field">
+                <div class="field-head"><span>Kiểu hiển thị nền</span></div>
+                <select id="sel-bg-fit">
+                  <option value="cover">Phủ kín khung</option>
+                  <option value="contain">Vừa khung</option>
+                </select>
               </div>
             </div>
 
@@ -3261,25 +3342,233 @@
 
   let bgToken = 0;
   // Áp ảnh nền cho panel (nằm dưới lớp kính; độ đục kính chỉnh ở "Độ đục kính"). Trả về true nếu áp được.
+  // Chấp nhận thêm data:video (mp4/webm) cho nền; logo vẫn chỉ nhận ảnh
+  function safeMediaUrl(url) {
+    const u = String(url || '').trim();
+    if (/^data:video\/(mp4|webm)[;,]/i.test(u)) return u.length <= 8000000 ? u : '';
+    return safeImageUrl(u);
+  }
+
+  // Đoán loại nội dung theo đuôi tệp hoặc tham số response-content-type của link ký sẵn
+  function mediaKindOf(url) {
+    const u = String(url || '');
+    if (/^data:video\//i.test(u)) return 'video';
+    if (/^data:image\//i.test(u)) return 'image';
+    try {
+      const p = new URL(u);
+      if (/\.(mp4|webm|ogv|ogg|m4v|mov)$/i.test(p.pathname)) return 'video';
+      const ct = p.searchParams.get('response-content-type') || p.searchParams.get('content-type') || '';
+      if (/^video\//i.test(ct)) return 'video';
+      if (/^image\//i.test(ct) || /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i.test(p.pathname)) return 'image';
+    } catch {}
+    return 'unknown';
+  }
+
+  const BG_MEDIA_MAX_BYTES = 30 * 1024 * 1024;
+
+  // Tải một tệp qua GM_xmlhttpRequest (không bị CSP/CORS của trang chặn), hủy nếu vượt giới hạn dung lượng
+  function fetchBlobViaGM(url, maxBytes) {
+    return new Promise((resolve) => {
+      let req = null;
+      let done = false;
+      const end = (v) => {
+        if (!done) {
+          done = true;
+          resolve(v);
+        }
+      };
+      try {
+        req = GM_xmlhttpRequest({
+          method: 'GET',
+          url,
+          responseType: 'blob',
+          timeout: 40000,
+          onprogress: (r) => {
+            if (maxBytes && r && r.loaded > maxBytes) {
+              try {
+                if (req && req.abort) req.abort();
+              } catch {}
+              end(null);
+            }
+          },
+          onload: (r) => end(r && r.response && r.response.size <= maxBytes ? r.response : null),
+          onerror: () => end(null),
+          ontimeout: () => end(null),
+          onabort: () => end(null),
+        });
+      } catch {
+        end(null);
+      }
+    });
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve) => {
+      const rd = new FileReader();
+      rd.onloadend = () => resolve(String(rd.result || ''));
+      rd.onerror = () => resolve('');
+      rd.readAsDataURL(blob);
+    });
+  }
+
+  function syncBgVideo() {
+    const v = state.shadow?.querySelector('#bg-video');
+    if (!v || !v.getAttribute('src')) return;
+    // Chỉ phát khi panel đang mở, không bị ẩn và hiệu ứng đang bật: tiết kiệm CPU/GPU/pin
+    const want = state.expanded && !state.hidden && state.animEnabled;
+    if (want) {
+      const p = v.play();
+      if (p && p.catch) p.catch(() => {});
+    } else {
+      try {
+        v.pause();
+      } catch {}
+    }
+  }
+
+  function clearBgVideo() {
+    const sh = state.shadow;
+    const v = sh && sh.querySelector('#bg-video');
+    if (v) {
+      try {
+        v.pause();
+      } catch {}
+      v.onloadeddata = null;
+      v.onerror = null;
+      v.removeAttribute('src');
+      v.load();
+      v.style.display = 'none';
+    }
+    const im = sh && sh.querySelector('#bg-image');
+    if (im) {
+      im.style.backgroundImage = '';
+      im.style.display = 'none';
+    }
+    const t = sh && sh.querySelector('#bg-tint');
+    if (t) t.style.display = 'none';
+    const panel = sh && sh.querySelector('#panel');
+    if (panel) panel.classList.remove('has-bg');
+    if (state.bgBlob) {
+      URL.revokeObjectURL(state.bgBlob);
+      state.bgBlob = '';
+    }
+    if (state.bgObjUrl) {
+      URL.revokeObjectURL(state.bgObjUrl);
+      state.bgObjUrl = '';
+    }
+  }
+
+  // Gắn một nguồn video vào phần tử nền; resolve(true) khi khung hình đầu tiên đã sẵn sàng
+  function setBgVideoSource(src, token, timeoutMs) {
+    return new Promise((resolve) => {
+      const sh = state.shadow;
+      const v = sh && sh.querySelector('#bg-video');
+      const panel = sh && sh.querySelector('#panel');
+      if (!v || !panel) return resolve(false);
+      let done = false;
+      const timer = setTimeout(() => end(false), timeoutMs);
+      const end = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        v.onloadeddata = null;
+        v.onerror = null;
+        if (ok && token === bgToken) {
+          v.style.display = 'block';
+          const t = sh.querySelector('#bg-tint');
+          if (t) t.style.display = 'block';
+          panel.classList.add('has-bg');
+          syncBgVideo();
+          resolve(true);
+        } else {
+          try {
+            v.pause();
+          } catch {}
+          v.removeAttribute('src');
+          v.load();
+          resolve(false);
+        }
+      };
+      v.muted = true;
+      v.loop = true;
+      v.playsInline = true;
+      v.onloadeddata = () => end(true);
+      v.onerror = () => end(false);
+      v.src = src;
+      v.load();
+    });
+  }
+
+  async function applyBgImage(url, token) {
+    const src = await resolveImageSrc(url);
+    if (token !== bgToken || !src) return false;
+    setBgImageSrc(src);
+    return true;
+  }
+
+  // Link bị trang chặn (CSP) hoặc không rõ loại: tải về một lần bằng GM rồi nhận dạng theo loại thật
+  async function applyBgFromGm(url, token) {
+    const blob = await fetchBlobViaGM(url, BG_MEDIA_MAX_BYTES);
+    if (!blob || token !== bgToken) return false;
+    const type = String(blob.type || '');
+    if (/^image\//.test(type)) {
+      const d = await blobToDataUrl(blob);
+      if (token !== bgToken || !d || d.length > 4000000) return false;
+      setBgImageSrc(d);
+      return true;
+    }
+    if (/^video\//.test(type) || !type || type === 'application/octet-stream') {
+      const blobUrl = URL.createObjectURL(blob);
+      state.bgBlob = blobUrl;
+      const ok = await setBgVideoSource(blobUrl, token, 20000);
+      if (!ok) {
+        URL.revokeObjectURL(blobUrl);
+        state.bgBlob = '';
+      }
+      return ok;
+    }
+    return false;
+  }
+
+  async function applyBgVideo(url, token, allowGm) {
+    if (await setBgVideoSource(url, token, 15000)) return true;
+    if (!allowGm || token !== bgToken || url.startsWith('data:')) return false;
+    return applyBgFromGm(url, token);
+  }
+
+  // Áp nền cho panel (ảnh hoặc video, nằm dưới lớp kính). Trả về true nếu áp được.
   async function applyBackground() {
     const token = ++bgToken;
     const host = state.host;
     if (!host) return false;
-    if (!state.bgUrl) {
-      host.style.removeProperty('--ui-bg-layer');
-      return true;
+    clearBgVideo();
+    host.style.removeProperty('--ui-bg-layer');
+    if (state.bgFile) {
+      const okFile = await applyBgFromFile(token);
+      if (token !== bgToken) return false;
+      if (!okFile) clearBgVideo();
+      return okFile;
     }
-    const src = await resolveImageSrc(state.bgUrl);
+    const url = state.bgUrl;
+    if (!url) return true;
+
+    const kind = mediaKindOf(url);
+    let ok = false;
+    if (kind === 'video') {
+      ok = await applyBgVideo(url, token, true);
+    } else if (kind === 'image') {
+      ok = await applyBgImage(url, token);
+    } else {
+      if (await canLoadImage(url)) ok = await applyBgImage(url, token);
+      if (!ok && token === bgToken) ok = await applyBgVideo(url, token, false); // thử phát trực tiếp, chưa tải về
+      if (!ok && token === bgToken) ok = await applyBgFromGm(url, token);
+    }
     if (token !== bgToken) return false;
-    if (!src) {
-      host.style.removeProperty('--ui-bg-layer');
-      return false;
-    }
-    host.style.setProperty('--ui-bg-layer', cssUrl(src) + ' center / cover no-repeat');
-    return true;
+    if (!ok) clearBgVideo();
+    return ok;
   }
 
-  function loadLogoImage() {
+  function loadLogoFromUrl() {
     const img = state.shadow?.querySelector('#logo-img');
     const fb = state.shadow?.querySelector('#logo-fallback');
     if (!img || !fb) return;
@@ -3302,6 +3591,51 @@
       fb.style.display = 'inline';
     };
     img.src = url;
+  }
+
+  // Logo tải từ máy nằm trong IndexedDB; thiếu tệp (ví dụ đã tải ở trang khác) thì dùng link/logo mặc định
+  async function loadLogoFromFile() {
+    const img = state.shadow?.querySelector('#logo-img');
+    const fb = state.shadow?.querySelector('#logo-fallback');
+    if (!img || !fb) return;
+    let blob = null;
+    try {
+      blob = await idbGet('logo');
+    } catch {}
+    if (!blob) {
+      if (!state.mediaWarned) {
+        state.mediaWarned = true;
+        showToast('Tệp logo/nền chưa có trên trang này (mỗi trang lưu riêng), hãy tải lên lại', 'warn');
+      }
+      loadLogoFromUrl();
+      return;
+    }
+    if (state.logoObjUrl) URL.revokeObjectURL(state.logoObjUrl);
+    const u = URL.createObjectURL(blob);
+    state.logoObjUrl = u;
+    let triedData = false;
+    img.onload = () => {
+      img.style.display = 'block';
+      fb.style.display = 'none';
+    };
+    img.onerror = async () => {
+      if (!triedData) {
+        triedData = true;
+        const d = await blobToDataUrl(blob);
+        if (d) {
+          img.src = d;
+          return;
+        }
+      }
+      img.style.display = 'none';
+      fb.style.display = 'inline';
+    };
+    img.src = u;
+  }
+
+  function loadLogoImage() {
+    if (state.logoFile) loadLogoFromFile();
+    else loadLogoFromUrl();
   }
 
   function clampPosition(x, y) {
@@ -3368,6 +3702,7 @@
     }
     const fancy = state.animEnabled && typeof panel.animate === 'function';
     state.expanded = flag;
+    syncBgVideo();
     if (!flag && fancy && panel.classList.contains('expanded')) {
       // mờ nội dung trước (160 ms) rồi mới co lại, tránh nội dung biến mất đột ngột
       panel.classList.add('closing');
@@ -3423,6 +3758,7 @@
       e.stopPropagation();
       state.hidden = true;
       panel.classList.add('hidden-ui');
+      syncBgVideo();
       showToast('Đã ẩn UI (Ctrl/Option hoặc chạm 3 ngón để mở lại)', 'info');
     });
 
@@ -3806,6 +4142,7 @@
       }
       state.logoUrl = url;
       GM_setValue('logoUrl', state.logoUrl);
+      removeLogoFile();
       loadLogoImage();
       showToast('Đã cập nhật logo!', 'ok');
     });
@@ -3813,6 +4150,7 @@
       state.logoUrl = DEFAULT_LOGO_URL;
       GM_setValue('logoUrl', state.logoUrl);
       logo.value = state.logoUrl;
+      removeLogoFile();
       loadLogoImage();
       showToast('Đã về logo mặc định', 'ok');
     });
@@ -3823,34 +4161,44 @@
       if (!raw) {
         state.bgUrl = '';
         GM_setValue('bgUrl', '');
+        removeBgFile();
         applyBackground();
-        showToast('Đã bỏ ảnh nền', 'ok');
+        showToast('Đã bỏ nền', 'ok');
         return;
       }
-      const url = safeImageUrl(raw);
+      const url = safeMediaUrl(raw);
       if (!url) {
-        showToast('Link ảnh không hợp lệ (chỉ nhận http, https hoặc data:image)', 'err');
+        showToast('Link nền không hợp lệ (chỉ nhận http, https hoặc data:image / data:video)', 'err');
         return;
       }
-      showToast('Đang tải ảnh nền...', 'info');
+      showToast(mediaKindOf(url) === 'video' ? 'Đang tải video nền...' : 'Đang tải nền...', 'info');
       const prev = state.bgUrl;
+      const prevFile = state.bgFile;
       state.bgUrl = url;
+      state.bgFile = null; // link mới thay thế tệp đang dùng; chỉ xóa tệp khi link tải được
       const ok = await applyBackground();
       if (ok) {
         GM_setValue('bgUrl', url);
-        showToast('Đã đổi ảnh nền!', 'ok');
+        if (prevFile) {
+          GM_setValue('bgFile', null);
+          idbDelete('bg').catch(() => {});
+          updateMediaInfo();
+        }
+        showToast('Đã đổi nền!', 'ok');
       } else {
         state.bgUrl = prev;
+        state.bgFile = prevFile;
         applyBackground();
-        showToast('Không tải được ảnh nền, giữ nguyên nền cũ', 'err');
+        showToast('Không tải được nền (không phải ảnh/video, bị trang chặn hoặc link đã hết hạn), giữ nguyên nền cũ', 'err');
       }
     });
     sh.querySelector('#btn-clear-bg').addEventListener('click', () => {
       state.bgUrl = '';
       GM_setValue('bgUrl', '');
       bgInp.value = '';
+      removeBgFile();
       applyBackground();
-      showToast('Đã bỏ ảnh nền', 'ok');
+      showToast('Đã bỏ nền', 'ok');
     });
 
     anti.addEventListener('change', () => {
@@ -3900,6 +4248,7 @@
     if (!panel) return;
     state.hidden = !state.hidden;
     panel.classList.toggle('hidden-ui', state.hidden);
+    syncBgVideo();
   }
 
   function setupShortcuts() {
@@ -4159,6 +4508,7 @@
     if (gv) gv.textContent = Math.round(state.glassAlpha * 100) + '%';
     syncDependentControls();
     applyAnimMode();
+    syncMediaControls();
   }
 
   // Xóa cache lưu lâu dài và các đáp án do AI/cache đang giữ trong phiên (đáp án từ game/xác minh giữ nguyên)
@@ -4197,6 +4547,7 @@
     state.animEnabled = computeAnimEnabled();
     state.host?.setAttribute('data-anim', state.animEnabled ? 'on' : 'off');
     document.documentElement.classList.toggle('qk-no-anim', !state.animEnabled);
+    syncBgVideo();
     const hint = state.shadow?.querySelector('#anim-hint');
     if (hint) {
       if (!prefersReducedMotion()) hint.textContent = '';
@@ -4806,7 +5157,7 @@
     recs.forEach((r) => {
       out[r.id] = exportView(r);
     });
-    downloadText('wayground_saved_quizzes.json', JSON.stringify({ _app: 'wayground-helper-library', _version: '1.2.8', savedQuizzes: out }, null, 2), 'application/json');
+    downloadText('wayground_saved_quizzes.json', JSON.stringify({ _app: 'wayground-helper-library', _version: '1.3.0', savedQuizzes: out }, null, 2), 'application/json');
     showToast(`Đã xuất ${recs.length} bài đã lưu`, 'ok');
   }
 
@@ -5243,7 +5594,359 @@
     updateSavedCount();
     renderUsageCard();
     applyAnimMode();
-    applyBackground();
+    setupMediaControls();
+    applyBackground().then((ok) => {
+      if (!ok && state.bgUrl) showToast('Không tải được nền (link có thể đã hết hạn), đang dùng nền mặc định', 'warn');
+    });
+  }
+
+  // -------------------- TẢI TỆP TỪ MÁY LÀM NỀN / LOGO --------------------
+  const MEDIA_DB = 'wg_helper_media';
+  const BG_VIDEO_MAX_BYTES = 40 * 1024 * 1024;
+  const BG_IMAGE_MAX_IN = 20 * 1024 * 1024;
+  const LOGO_MAX_IN = 8 * 1024 * 1024;
+
+  function cleanMediaMeta(v, allowVideo) {
+    if (!v || typeof v !== 'object') return null;
+    const kind = v.kind === 'video' && allowVideo ? 'video' : v.kind === 'image' ? 'image' : '';
+    if (!kind) return null;
+    return { name: String(v.name || 'tệp').slice(0, 80), kind, size: Math.max(0, Number(v.size) || 0), at: Number(v.at) || 0 };
+  }
+
+  function fmtSize(bytes) {
+    return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+
+  // ---- IndexedDB: chứa nội dung tệp (Blob), khóa 'bg' và 'logo'; thuộc về riêng từng trang web ----
+  function idbOpen() {
+    return new Promise((resolve, reject) => {
+      const idb = win.indexedDB || (typeof indexedDB !== 'undefined' ? indexedDB : null);
+      if (!idb) return reject(new Error('no-idb'));
+      let req;
+      try {
+        req = idb.open(MEDIA_DB, 1);
+      } catch (e) {
+        return reject(e);
+      }
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('files')) req.result.createObjectStore('files');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('idb-open'));
+      req.onblocked = () => reject(new Error('idb-blocked'));
+    });
+  }
+
+  async function idbRun(mode, fn) {
+    const db = await idbOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('files', mode);
+        const r = fn(tx.objectStore('files'));
+        tx.oncomplete = () => resolve(r && mode === 'readonly' ? r.result : undefined);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('idb-abort'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+  const idbPut = (key, blob) => idbRun('readwrite', (st) => st.put(blob, key));
+  const idbGet = (key) => idbRun('readonly', (st) => st.get(key));
+  const idbDelete = (key) => idbRun('readwrite', (st) => st.delete(key));
+
+  // ---- xử lý tệp ----
+  // Thu nhỏ và nén ảnh để tiết kiệm bộ nhớ; SVG/GIF giữ nguyên (GIF giữ hoạt ảnh), quá lớn thì từ chối
+  async function optimizeImage(file, maxSide, quality) {
+    if (/^image\/(svg\+xml|gif)$/.test(file.type)) return file.size <= 3 * 1024 * 1024 ? file : null;
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file);
+    } catch {
+      return null;
+    }
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/webp', quality));
+    if (!blob) return null;
+    return blob.size < file.size || scale < 1 ? blob : file; // mã hóa lại mà không nhẹ hơn thì giữ tệp gốc
+  }
+
+  // Kiểm tra trình duyệt có giải mã được video không (ví dụ HEVC thường không phát được)
+  function probeVideo(blob) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const v = document.createElement('video');
+      v.muted = true;
+      v.preload = 'auto';
+      const done = (ok) => {
+        clearTimeout(timer);
+        v.onloadeddata = null;
+        v.onerror = null;
+        v.removeAttribute('src');
+        v.load();
+        URL.revokeObjectURL(url);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), 15000);
+      v.onloadeddata = () => done(true);
+      v.onerror = () => done(false);
+      v.src = url;
+      v.load();
+    });
+  }
+
+  function removeBgFile() {
+    if (!state.bgFile) return;
+    state.bgFile = null;
+    GM_setValue('bgFile', null);
+    idbDelete('bg').catch(() => {});
+    updateMediaInfo();
+  }
+
+  function removeLogoFile() {
+    if (!state.logoFile) return;
+    state.logoFile = null;
+    GM_setValue('logoFile', null);
+    idbDelete('logo').catch(() => {});
+    if (state.logoObjUrl) {
+      URL.revokeObjectURL(state.logoObjUrl);
+      state.logoObjUrl = '';
+    }
+    updateMediaInfo();
+  }
+
+  async function handleMediaFile(file, target) {
+    if (!file || state.mediaBusy) return;
+    const isBg = target === 'bg';
+    const type = String(file.type || '');
+    const isImage = /^image\//.test(type);
+    const isVideo = /^video\/(mp4|webm|ogg)$/.test(type);
+    if (!isImage && !(isBg && isVideo)) {
+      showToast(isBg ? 'Chỉ nhận ảnh hoặc video mp4/webm/ogg' : 'Logo chỉ nhận ảnh', 'err');
+      return;
+    }
+    if (isImage && file.size > (isBg ? BG_IMAGE_MAX_IN : LOGO_MAX_IN)) {
+      showToast(`Ảnh quá lớn (tối đa ${fmtSize(isBg ? BG_IMAGE_MAX_IN : LOGO_MAX_IN)})`, 'err');
+      return;
+    }
+    if (isVideo && file.size > BG_VIDEO_MAX_BYTES) {
+      showToast(`Video quá lớn (tối đa ${fmtSize(BG_VIDEO_MAX_BYTES)})`, 'err');
+      return;
+    }
+
+    state.mediaBusy = true;
+    try {
+      showToast('Đang xử lý tệp...', 'info');
+      let blob = file;
+      if (isImage) {
+        blob = await optimizeImage(file, isBg ? 1600 : 256, 0.85);
+        if (!blob) {
+          showToast('Không đọc được ảnh này (hỏng, quá lớn hoặc định dạng lạ)', 'err');
+          return;
+        }
+      } else if (!(await probeVideo(file))) {
+        showToast('Trình duyệt không phát được video này (thử mp4 H.264 hoặc webm)', 'err');
+        return;
+      }
+      try {
+        await idbPut(isBg ? 'bg' : 'logo', blob);
+      } catch {
+        showToast('Không lưu được tệp vào trình duyệt (chế độ riêng tư hoặc hết dung lượng?)', 'err');
+        return;
+      }
+      const meta = { name: String(file.name || 'tệp').slice(0, 80), kind: isVideo ? 'video' : 'image', size: blob.size, at: Date.now() };
+      state.mediaWarned = false;
+      if (isBg) {
+        state.bgFile = meta;
+        GM_setValue('bgFile', meta);
+        state.bgUrl = '';
+        GM_setValue('bgUrl', '');
+        const urlInp = state.shadow?.querySelector('#inp-bg-url');
+        if (urlInp) urlInp.value = '';
+        const ok = await applyBackground();
+        showToast(ok ? 'Đã đổi nền từ tệp!' : 'Đã lưu tệp nhưng trang này chặn hiển thị, hãy thử ảnh/video khác hoặc bấm Xóa', ok ? 'ok' : 'warn');
+      } else {
+        state.logoFile = meta;
+        GM_setValue('logoFile', meta);
+        loadLogoImage();
+        showToast('Đã đổi logo từ tệp!', 'ok');
+      }
+      updateMediaInfo();
+    } finally {
+      state.mediaBusy = false;
+    }
+  }
+
+  async function applyBgFromFile(token) {
+    let blob = null;
+    try {
+      blob = await idbGet('bg');
+    } catch {}
+    if (token !== bgToken) return false;
+    if (!blob) {
+      if (!state.mediaWarned) {
+        state.mediaWarned = true;
+        showToast('Tệp nền chưa có trên trang này (mỗi trang lưu riêng), hãy tải lên lại', 'warn');
+      }
+      return false;
+    }
+    if (state.bgFile && state.bgFile.kind === 'video') {
+      const u = URL.createObjectURL(blob);
+      state.bgBlob = u;
+      const ok = await setBgVideoSource(u, token, 20000);
+      if (!ok) {
+        URL.revokeObjectURL(u);
+        state.bgBlob = '';
+      }
+      return ok;
+    }
+    // ảnh: thử blob URL, nếu trang chặn thì dùng data URL
+    const u = URL.createObjectURL(blob);
+    if (await canLoadImage(u)) {
+      if (token !== bgToken) {
+        URL.revokeObjectURL(u);
+        return false;
+      }
+      state.bgObjUrl = u;
+      setBgImageSrc(u);
+      return true;
+    }
+    URL.revokeObjectURL(u);
+    const d = await blobToDataUrl(blob);
+    if (token !== bgToken || !d) return false;
+    setBgImageSrc(d);
+    return true;
+  }
+
+  function setBgImageSrc(src) {
+    const sh = state.shadow;
+    const el = sh && sh.querySelector('#bg-image');
+    const panel = sh && sh.querySelector('#panel');
+    if (!el || !panel) return;
+    el.style.backgroundImage = cssUrl(src);
+    el.style.display = 'block';
+    const t = sh.querySelector('#bg-tint');
+    if (t) t.style.display = 'block';
+    panel.classList.add('has-bg');
+  }
+
+  function applyBgFilters() {
+    const h = state.host;
+    if (!h) return;
+    h.style.setProperty('--bg-brightness', String(state.bgBrightness));
+    h.style.setProperty('--bg-blur', state.bgBlur + 'px');
+    h.style.setProperty('--bg-scale', String(1 + state.bgBlur * 0.012)); // phóng nhẹ để viền không lộ khi làm mờ
+    h.style.setProperty('--bg-fit', state.bgFit);
+  }
+
+  function updateMediaInfo() {
+    const sh = state.shadow;
+    if (!sh) return;
+    const b = state.bgFile;
+    const l = state.logoFile;
+    const bi = sh.querySelector('#bg-file-info');
+    if (bi) bi.textContent = b ? `${b.kind === 'video' ? '🎬' : '🖼'} ${b.name} · ${fmtSize(b.size)}` : '';
+    const li = sh.querySelector('#logo-file-info');
+    if (li) li.textContent = l ? `🖼 ${l.name} · ${fmtSize(l.size)}` : '';
+  }
+
+  function syncMediaControls() {
+    const sh = state.shadow;
+    if (!sh) return;
+    const setV = (id, v) => {
+      const e = sh.querySelector('#' + id);
+      if (e) e.value = v;
+    };
+    const setT = (id, t) => {
+      const e = sh.querySelector('#' + id);
+      if (e) e.textContent = t;
+    };
+    setV('inp-bg-bright', String(Math.round(state.bgBrightness * 100)));
+    setV('inp-bg-blur', String(state.bgBlur));
+    setV('sel-bg-fit', state.bgFit);
+    setT('bg-bright-val', Math.round(state.bgBrightness * 100) + '%');
+    setT('bg-blur-val', state.bgBlur + 'px');
+    updateMediaInfo();
+  }
+
+  // Thả một link (kéo ảnh từ trang web) vào khung: điền vào ô link rồi áp dụng
+  function applyDroppedLink(link, target) {
+    const sh = state.shadow;
+    if (!sh) return;
+    const inp = sh.querySelector(target === 'bg' ? '#inp-bg-url' : '#inp-logo-url');
+    const btn = sh.querySelector(target === 'bg' ? '#btn-apply-bg' : '#btn-apply-logo');
+    if (!inp || !btn) return;
+    inp.value = link;
+    btn.click();
+  }
+
+  function setupMediaControls() {
+    const sh = state.shadow;
+    if (!sh) return;
+    const bgFile = sh.querySelector('#inp-bg-file');
+    const logoFile = sh.querySelector('#inp-logo-file');
+    sh.querySelector('#btn-upload-bg')?.addEventListener('click', () => bgFile && bgFile.click());
+    sh.querySelector('#btn-upload-logo')?.addEventListener('click', () => logoFile && logoFile.click());
+    const onPick = (inp, target) => async () => {
+      const f = inp.files && inp.files[0];
+      inp.value = '';
+      if (f) await handleMediaFile(f, target);
+    };
+    bgFile?.addEventListener('change', onPick(bgFile, 'bg'));
+    logoFile?.addEventListener('change', onPick(logoFile, 'logo'));
+
+    // kéo thả tệp hoặc link vào ô nền / logo
+    sh.querySelectorAll('[data-drop]').forEach((zone) => {
+      const target = zone.getAttribute('data-drop');
+      zone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        zone.classList.add('dragover');
+      });
+      zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+      zone.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        zone.classList.remove('dragover');
+        const dt = e.dataTransfer;
+        if (!dt) return;
+        const f = dt.files && dt.files[0];
+        if (f) {
+          await handleMediaFile(f, target);
+          return;
+        }
+        const link = String(dt.getData('text/uri-list') || dt.getData('text/plain') || '').split('\n')[0].trim();
+        if (link) applyDroppedLink(link, target);
+      });
+    });
+
+    const bright = sh.querySelector('#inp-bg-bright');
+    const blur = sh.querySelector('#inp-bg-blur');
+    const fit = sh.querySelector('#sel-bg-fit');
+    bright?.addEventListener('input', () => {
+      state.bgBrightness = clampNum(bright.value, 30, 100, 85) / 100;
+      GM_setValue('bgBrightness', state.bgBrightness);
+      applyBgFilters();
+      syncMediaControls();
+    });
+    blur?.addEventListener('input', () => {
+      state.bgBlur = Math.round(clampNum(blur.value, 0, 20, 0));
+      GM_setValue('bgBlur', state.bgBlur);
+      applyBgFilters();
+      syncMediaControls();
+    });
+    fit?.addEventListener('change', () => {
+      state.bgFit = fit.value === 'contain' ? 'contain' : 'cover';
+      GM_setValue('bgFit', state.bgFit);
+      applyBgFilters();
+    });
+    syncMediaControls();
+    applyBgFilters();
   }
 
   // -------------------- GLASS: điểm sáng bám theo con trỏ --------------------
